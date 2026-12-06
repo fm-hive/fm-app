@@ -4,6 +4,7 @@ import { useEchoStore } from './stores/echo'
 import { useProtocolStore } from './stores/protocol'
 import { useBootStore } from './stores/boot'
 import { useSettingsStore } from './stores/settings'
+import { useNotificationsStore } from './stores/notifications'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { getBrowserLocale } from './i18n/index'
@@ -30,6 +31,7 @@ const { t, locale } = useI18n()
 const bootStore = useBootStore()
 const boot = useBoot()
 const poll = usePolling()
+const notifications = useNotificationsStore()
 const echoStore = useEchoStore()
 const protocol = useProtocolStore()
 const showMobileMenu = ref(false)
@@ -107,6 +109,21 @@ const lastPollTimeTitle = computed(() => {
   if (!poll.lastPollTime.value) return ''
   return `Last poll: ${poll.lastPollTime.value.toLocaleTimeString()}`
 })
+
+/** Toolbar title: show the real poll failure, not just the generic status. */
+const pollStatusTitle = computed(() => {
+  const base = t('polling.sendReceive') + (lastPollTimeTitle.value ? ` — ${lastPollTimeTitle.value}` : '')
+  return poll.lastError.value ? `${base}\n${poll.lastError.value}` : base
+})
+
+/** The status button opens the full error text as a toast. */
+function onPollStatusClick() {
+  if (poll.status.value === 'error' && poll.lastError.value) {
+    notifications.error(poll.lastError.value, t('polling.error'))
+    return
+  }
+  poll.poll()
+}
 
 // Expose API for DevTools testing (console only, not for production use)
 async function setupTestAPI() {
@@ -306,10 +323,10 @@ async function onInviteScanned(invite) {
           <div v-else-if="identity.hasKeys" class="text-xs text-gray-500 dark:text-gray-400">
             <button
               type="button"
-              @click="poll.poll()"
+              @click="onPollStatusClick"
               :disabled="poll.status.value === 'polling'"
               :class="[pollStatusClass, 'hover:underline disabled:cursor-wait']"
-              :title="t('polling.sendReceive') + (lastPollTimeTitle ? ` — ${lastPollTimeTitle}` : '')"
+              :title="pollStatusTitle"
             >{{ pollStatusText }}</button>
           </div>
           <button

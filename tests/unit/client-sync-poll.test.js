@@ -26,6 +26,7 @@ import {
   takeClientContainerAcks,
   queueClientContainerAcks,
   LIST_CONTAINER,
+  REFILL_CONTROL_CONTAINER,
   CLIENT_CONTAINER_PREFIX,
 } from '../../src/services/clientSync'
 
@@ -49,6 +50,7 @@ describe('send_receive client sync (#257)', () => {
 
   beforeEach(() => {
     localStorage.clear()
+    localStorage.setItem('fm_policy_params', JSON.stringify({ max_message_size: '1048576' }))
     setActivePinia(createPinia())
     resetClientSync()
     vi.clearAllMocks()
@@ -71,6 +73,7 @@ describe('send_receive client sync (#257)', () => {
     const request = apiService.sendReceive.mock.calls[0][0]
     expect(request.client_sync_read).toEqual([
       LIST_CONTAINER,
+      REFILL_CONTROL_CONTAINER,
       CLIENT_CONTAINER_PREFIX + me,
     ])
     expect(request.client_container_ack).toBeUndefined()
@@ -162,7 +165,9 @@ describe('send_receive client sync (#257)', () => {
 
     await fetchMessages()
     expect(apiService.clientSynchronize).not.toHaveBeenCalled()
-    expect(JSON.parse(localStorage.getItem('fm_client_sync_appends'))).toHaveLength(1)
+    const queued = JSON.parse(localStorage.getItem('fm_client_sync_appends'))
+    expect(queued.version).toBe(2)
+    expect(queued.entries).toHaveLength(1)
 
     // Poll 2 carries the queued op in the same send_receive request.
     apiService.sendReceive.mockResolvedValueOnce({
@@ -185,7 +190,10 @@ describe('send_receive client sync (#257)', () => {
       message: expect.objectContaining({ message_id: 'm1' }),
     })
     expect(apiService.clientSynchronize).not.toHaveBeenCalled()
-    expect(JSON.parse(localStorage.getItem('fm_client_sync_appends'))).toEqual([])
+    expect(JSON.parse(localStorage.getItem('fm_client_sync_appends'))).toEqual({
+      version: 2,
+      entries: [],
+    })
   })
 
   it('keeps container ACKs when the poll fails', async () => {

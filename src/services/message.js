@@ -19,12 +19,16 @@ import {
   setSyncAppendSupported,
   isSyncAppendSupported,
   LIST_CONTAINER,
+  REFILL_CONTROL_CONTAINER,
   CLIENT_CONTAINER_PREFIX,
 } from './clientSync'
 import {
   getRefillReadSpec,
   applyRefillOps,
-  respondToRefillRequest,
+  handleRefillControlOps,
+  queueRefillRequest,
+  dismissPendingRefill,
+  noteRefillContainerEmpty,
 } from './clientRefill'
 import * as blogStore from './blogStore'
 import { setRateLimitUsage } from './rateLimit'
@@ -148,7 +152,7 @@ export async function sendToEcho(echoName, messageType, data) {
     echo_name: echoName,
   })
 
-  return apiService.sendReceive({
+  return sendReceiveAndProcess({
     messages: [signedMessage],
   })
 }
@@ -211,9 +215,26 @@ export async function buildNetmailMessage(recipientAddress, data) {
  */
 export async function sendNetmail(recipientAddress, data) {
   const message = await buildNetmailMessage(recipientAddress, data)
-  return apiService.sendReceive({
+  const response = await sendReceiveAndProcess({
     messages: [message],
   })
+  // Direct netmail sends (forwards, open-node requests) bypass the outbox;
+  // keep a Sent copy here and share it with the other devices (#62).
+  try {
+    const sent = {
+      ...message,
+      message_id: `sent_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      recipient_address: recipientAddress,
+      data: typeof data === 'string' ? data : JSON.stringify(data),
+      jwe: null,
+      _internal: true,
+    }
+    useEchoStore().addMessages('__netmail__', [sent])
+    await broadcastOp({ op: 'sent', message: sent })
+  } catch (err) {
+    console.warn('[msg] sent netmail client sync failed:', err.message)
+  }
+  return response
 }
 
 /**
@@ -404,6 +425,73 @@ async function processIncomingMessage(msg) {
   return msg
 }
 
+/**
+ * Common handler for every send_receive response (#62): recover message data,
+ * store echo/protocol messages locally, acknowledge delivered packets and
+ * forward them (including incoming netmail) to the other devices of this
+ * address. Sent netmail copies use the separate "sent" op.
+ *
+ * The node returns the sender's own echomail in the same response and marks
+ * outbound_local delivering, so skipping this step loses the message on every
+ * other device.
+ */
+export async function handleSendReceiveResponse(response, { share = true } = {}) {
+  if (!response) return response
+  const messages = Array.isArray(response) ? response : (response.messages || [])
+  if (!Array.isArray(response)) {
+    if (typeof response.client_synchronize === 'boolean') {
+      setSyncEnabled(response.client_synchronize)
+    }
+    if (typeof response.client_sync_append_supported === 'boolean') {
+      setSyncAppendSupported(response.client_sync_append_supported)
+    }
+  }
+
+  const shareable = []
+  if (messages.length > 0) {
+    const echoStore = useEchoStore()
+    const byEcho = {}
+    for (const raw of messages) {
+      if (!raw || raw._internal) continue
+      const msg = await processIncomingMessage(raw)
+      if (!msg || msg._internal) continue
+      // Netmail has no echo name; incoming netmail lives in __netmail__ and is
+      // shared with the other devices as a regular message. Sent copies use
+      // the separate "sent" op.
+      const echoName = msg.echo_name || msg.echo || (msg.type === 'netmail' ? '__netmail__' : '')
+      if (!echoName) continue
+      if (!byEcho[echoName]) byEcho[echoName] = []
+      byEcho[echoName].push(msg)
+      shareable.push(msg)
+    }
+    for (const [name, msgs] of Object.entries(byEcho)) {
+      echoStore.addMessages(name, msgs)
+    }
+  }
+
+  // Persist the messages before acknowledging the delivered packets: an ACK
+  // must never outrun the local database write.
+  if (!Array.isArray(response) && Array.isArray(response.local_packet_ids) &&
+      response.local_packet_ids.length > 0) {
+    addAckIds(response.local_packet_ids)
+  }
+
+  if (share && shareable.length > 0 && isSyncEnabled()) {
+    try {
+      await uploadToOtherClients(shareable)
+    } catch (err) {
+      console.warn('[msg] client sync upload failed:', err.message)
+    }
+  }
+  return response
+}
+
+/** Send messages through send_receive and run the common response handler. */
+export async function sendReceiveAndProcess(data) {
+  const response = await apiService.sendReceive(data)
+  return handleSendReceiveResponse(response)
+}
+
 // Очередь ID локальных пакетов для подтверждения (ACK) при следующем fetch.
 // Дублируется в localStorage: перезагрузка страницы не должна терять ACK —
 // иначе нода считает доставку незавершённой и переотправляет сообщения
@@ -477,7 +565,9 @@ export async function fetchMessages(options = {}) {
   const syncClientId = getClientId()
   const ownContainerName = CLIENT_CONTAINER_PREFIX + syncClientId
   const refillRead = getRefillReadSpec()
-  requestData.client_sync_read = [LIST_CONTAINER, ownContainerName]
+  // The shared refill control container is read by every client; data chunks
+  // still come from this client's own refill_client_<me> container.
+  requestData.client_sync_read = [LIST_CONTAINER, REFILL_CONTROL_CONTAINER, ownContainerName]
   if (refillRead) requestData.client_sync_read.push(refillRead)
 
   // ACKs of the container entries processed on the previous poll: the node
@@ -489,7 +579,7 @@ export async function fetchMessages(options = {}) {
   // Writes queued by the previous poll: one send_receive carries them when the
   // node supports embedded appends. The rest of the queue waits for the next
   // poll so a single request never exceeds the node's limits.
-  const clientAppends = isSyncEnabled() && isSyncAppendSupported() ? takeClientAppends() : []
+  const clientAppends = isSyncEnabled() && isSyncAppendSupported() ? await takeClientAppends() : []
   if (clientAppends.length > 0) {
     requestData.client_sync_append = clientAppends
   }
@@ -558,9 +648,19 @@ export async function fetchMessages(options = {}) {
       for (const container of response.client_container_entries || []) {
         if (container?.name === ownContainerName) {
           ops = await applyOwnContainerEntries(container.name, container.entries)
+        } else if (container?.name === REFILL_CONTROL_CONTAINER) {
+          // Shared control entries are read by every device and must NOT be
+          // ACKed: one device's ACK would delete the request for the others.
+          const controlOps = await applyOwnContainerEntries(container.name, container.entries, { ack: false })
+          await handleRefillControlOps(controlOps)
         } else if (refillRead && container?.name === refillRead.name) {
-          const refillOps = await applyOwnContainerEntries(container.name, container.entries)
-          await applyRefillOps(refillOps)
+          if (!container.entries || container.entries.length === 0) {
+            // The container is drained: stop reading it after a cancel/finish.
+            noteRefillContainerEmpty(container.name)
+          } else {
+            const refillOps = await applyOwnContainerEntries(container.name, container.entries)
+            await applyRefillOps(refillOps)
+          }
         }
       }
       const messageOps = []
@@ -576,7 +676,12 @@ export async function fetchMessages(options = {}) {
             break
           case 'refillRequest':
             // Another device asks for this client's full mailbox (#387).
-            await respondToRefillRequest(op)
+            // Store it for the manual Respond button; never answer silently.
+            await queueRefillRequest(op)
+            break
+          case 'refillCancel':
+            // The requester cancelled (or chose another responder).
+            dismissPendingRefill(op.requestId)
             break
           case 'blog':
             if (op.blog) await blogStore.putBlog(op.blog, { silent: true })

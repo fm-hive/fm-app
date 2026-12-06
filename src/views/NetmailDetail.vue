@@ -70,8 +70,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useEchoStore } from '../stores/echo'
 import { useIdentityStore } from '../stores/identity'
-import { sendNetmail, createSignedMessage } from '../services/message'
-import { apiService } from '../services/api'
+import { sendNetmail, createSignedMessage, sendReceiveAndProcess } from '../services/message'
 import * as db from '../services/db'
 import * as crypto from '../services/crypto'
 import ForwardDialog from '../components/ForwardDialog.vue'
@@ -210,7 +209,7 @@ async function handleForwardAction(forwardData) {
     const signedMessage = await createSignedMessage('echomail', messagePayload, {
       echo_name: forwardData.destination,
     })
-    await apiService.sendReceive({ messages: [signedMessage] })
+    await sendReceiveAndProcess({ messages: [signedMessage] })
   } else if (forwardData.type === 'netmail') {
     // netmail → netmail: пересылаем другому адресату
     const netmailData = {

@@ -124,8 +124,7 @@ const canEdit = computed(() => {
 
 async function retractPunishment() {
   try {
-    const { createSignedMessage } = await import('../services/message')
-    const { apiService } = await import('../services/api')
+    const { createSignedMessage, sendReceiveAndProcess } = await import('../services/message')
     const msgData = {
       echo: props.echoName || props.message.echo_name || props.message.echo,
       from: identityStore.user?.address,
@@ -137,7 +136,7 @@ async function retractPunishment() {
       timestamp: Math.floor(Date.now() / 1000),
     }
     const signed = await createSignedMessage('echomail', msgData)
-    await apiService.sendReceive({ messages: [signed] })
+    await sendReceiveAndProcess({ messages: [signed] })
     // Refresh messages
     const newMessages = await fetchEchoMessages(echoNameValue.value)
     if (newMessages?.length > 0) {

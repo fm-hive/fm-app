@@ -14,9 +14,10 @@ vi.mock('../../src/services/message', () => ({
     data: JSON.stringify(data),
     jws: 'signed',
   })),
+  sendReceiveAndProcess: vi.fn(async () => ({ messages: [] })),
 }))
 
-import { apiService } from '../../src/services/api'
+import { sendReceiveAndProcess } from '../../src/services/message'
 import { sendRefillResponse } from '../../src/services/refill'
 
 const before = '2026-09-18T00:00:00.000Z'
@@ -31,6 +32,7 @@ const oldMsg = {
 
 describe('sendRefillResponse (#274)', () => {
   beforeEach(() => {
+    localStorage.setItem('fm_policy_params', JSON.stringify({ max_message_size: '1048576' }))
     vi.clearAllMocks()
   })
 
@@ -42,8 +44,8 @@ describe('sendRefillResponse (#274)', () => {
     )
     expect(res.count).toBe(1)
     expect(res.skipped).toBe(0)
-    expect(apiService.sendReceive).toHaveBeenCalledTimes(1)
-    const sent = apiService.sendReceive.mock.calls[0][0].messages
+    expect(sendReceiveAndProcess).toHaveBeenCalledTimes(1)
+    const sent = sendReceiveAndProcess.mock.calls[0][0].messages
     expect(sent).toHaveLength(1)
     const payload = JSON.parse(sent[0].data)
     expect(payload.type).toBe('response')
@@ -54,6 +56,6 @@ describe('sendRefillResponse (#274)', () => {
   it('does not call the API when there is nothing to send', async () => {
     const res = await sendRefillResponse({ echoName: 'E', from: ':0:2', before }, [], {})
     expect(res.count).toBe(0)
-    expect(apiService.sendReceive).not.toHaveBeenCalled()
+    expect(sendReceiveAndProcess).not.toHaveBeenCalled()
   })
 })

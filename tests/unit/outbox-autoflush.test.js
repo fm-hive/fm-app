@@ -11,22 +11,34 @@ vi.mock('../../src/services/api', () => ({
 }))
 
 // Messages are signed lazily; keep the crypto out of these tests.
-vi.mock('../../src/services/message', () => ({
-  createSignedMessage: vi.fn(async (type, data, options) => ({
-    type,
-    echo_name: options?.echo_name,
-    data: JSON.stringify(data),
-    jws: 'jws-test',
-    message_id: 'sent-1',
-  })),
-  buildNetmailMessage: vi.fn(async (recipient, data) => ({
-    type: 'netmail',
-    recipient_address: recipient,
-    data: JSON.stringify(data),
-    jws: 'jws-netmail',
-    message_id: 'sent-netmail',
-  })),
-}))
+vi.mock('../../src/services/message', async () => {
+  const { useEchoStore } = await import('../../src/stores/echo')
+  return {
+    createSignedMessage: vi.fn(async (type, data, options) => ({
+      type,
+      echo_name: options?.echo_name,
+      data: JSON.stringify(data),
+      jws: 'jws-test',
+      message_id: 'sent-1',
+    })),
+    buildNetmailMessage: vi.fn(async (recipient, data) => ({
+      type: 'netmail',
+      recipient_address: recipient,
+      data: JSON.stringify(data),
+      jws: 'jws-netmail',
+      message_id: 'sent-netmail',
+    })),
+    handleSendReceiveResponse: vi.fn(async (response) => {
+      const echo = useEchoStore()
+      for (const msg of response?.messages || []) {
+        if (msg._internal) continue
+        const echoName = msg.echo_name || msg.echo || '__netmail__'
+        echo.addMessages(echoName, [msg])
+      }
+      return response
+    }),
+  }
+})
 
 vi.mock('../../src/services/clientSync', () => ({
   broadcastOp: vi.fn(async () => {}),

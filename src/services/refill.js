@@ -1,7 +1,6 @@
-import { createSignedMessage } from './message'
+import { createSignedMessage, sendReceiveAndProcess } from './message'
 import { getPolicyParams } from '../composables/useProtocolPhases'
 
-const DEFAULT_MAX_MESSAGE_SIZE = 1048576 // 1 MB server default
 
 /** Node address (e.g. :0:0 or :1:2:0) — the last segment is 0. */
 function isNodeAddress(address) {
@@ -109,7 +108,10 @@ function msgJsonSize(m) {
  * большее лимита, пропускается (считается в skipped).
  */
 export function splitRefillChunks(messages, maxMessageSize) {
-  const budget = Math.max(1024, Math.floor((maxMessageSize || DEFAULT_MAX_MESSAGE_SIZE) * 0.8))
+  if (!Number.isFinite(maxMessageSize) || maxMessageSize <= 0) {
+    return { chunks: [], skipped: (messages || []).length }
+  }
+  const budget = Math.max(1024, Math.floor(maxMessageSize * 0.8))
   const overhead = 512 // proto/type/refill-обёртка вокруг массива
   const cap = Math.max(512, budget - overhead)
 
@@ -161,7 +163,7 @@ export function resolveRefillMaxMessageSize(echoes, echoName) {
     }
   } catch { /* ignore */ }
 
-  return DEFAULT_MAX_MESSAGE_SIZE
+  return null
 }
 
 /**
@@ -190,8 +192,7 @@ export async function sendRefillResponse(req, messages, { echoes } = {}) {
     echoes,
   })
   if (res.messages.length > 0) {
-    const { apiService } = await import('./api')
-    await apiService.sendReceive({ messages: res.messages })
+    await sendReceiveAndProcess({ messages: res.messages })
   }
   return { count: list.length, sent: res.messages.length, skipped: res.skipped }
 }

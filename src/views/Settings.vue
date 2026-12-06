@@ -439,7 +439,45 @@
                 <p class="text-xs text-gray-600 dark:text-gray-400 ml-6">{{ t('settings.encryptClientSyncDesc') }}</p>
 
                 <div class="border-t mt-3 pt-3 dark:border-gray-700">
+                  <!-- Incoming full-refill requests: never answered automatically. -->
+                  <div v-if="pendingRefillRequests.length" class="mb-3 rounded-md border border-indigo-200 dark:border-indigo-800 p-3">
+                    <p class="text-sm font-medium text-gray-800 dark:text-gray-100 mb-2">
+                      {{ t('settings.clientRefillPendingTitle') }}
+                    </p>
+                    <div v-for="request in pendingRefillRequests" :key="request.requestId"
+                         class="border-t first:border-t-0 border-indigo-100 dark:border-indigo-900 pt-2 first:pt-0 mt-2 first:mt-0">
+                      <p class="text-xs text-gray-700 dark:text-gray-300">
+                        {{ t('settings.clientRefillPendingFrom', { client: shortClientId(request.from) }) }}
+                      </p>
+                      <div class="flex items-center gap-2 flex-wrap mt-2">
+                        <button
+                          @click="respondToRefill(request.requestId)"
+                          :disabled="!!clientRefillState.responding"
+                          class="px-3 py-1.5 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 disabled:opacity-50 text-sm">
+                          {{ clientRefillState.responding === request.requestId
+                            ? t('settings.clientRefillSending')
+                            : t('settings.clientRefillRespond') }}
+                        </button>
+                        <button
+                          @click="dismissRefill(request.requestId)"
+                          :disabled="!!clientRefillState.responding"
+                          class="px-3 py-1.5 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 text-sm">
+                          {{ t('settings.clientRefillDismiss') }}
+                        </button>
+                      </div>
+                    </div>
+                    <p v-if="clientRefillState.error === 'respond'" class="text-xs text-red-600 mt-2">
+                      {{ t('settings.clientRefillRespondError') }}
+                    </p>
+                  </div>
+
                   <div class="flex items-center gap-2 flex-wrap">
+                    <button
+                      @click="showClientContainersDialog = true"
+                      :disabled="!syncAvailable"
+                      class="px-3 py-1.5 border border-indigo-300 text-indigo-700 rounded-md hover:bg-indigo-50 disabled:opacity-50 text-sm dark:border-indigo-700 dark:text-indigo-300 dark:hover:bg-indigo-900/20">
+                      {{ t('settings.clientContainersOpen') }}
+                    </button>
                     <button
                       v-if="!clientRefillState.active"
                       @click="startRefill"
@@ -533,6 +571,7 @@
     </div>
   </div>
   <RecoveryDialog :visible="showRecoveryDialog" @close="showRecoveryDialog = false" />
+  <ClientContainersDialog :visible="showClientContainersDialog" @close="showClientContainersDialog = false" />
 </template>
 
 <script setup>
@@ -559,15 +598,20 @@ import {
 } from '../services/invite'
 import {
   clientRefillState,
+  pendingRefillRequests,
+  shortClientId,
   startClientRefill,
   cancelClientRefill,
   loadClientRefillState,
+  respondToPendingRefill,
+  dismissPendingRefill,
 } from '../services/clientRefill'
 import { isSyncEnabled } from '../services/clientSync'
 import QRDisplay from '../components/QRDisplay.vue'
 import RecoveryDialog from '../components/RecoveryDialog.vue'
 import ExportDialog from '../components/ExportDialog.vue'
 import ImportDialog from '../components/ImportDialog.vue'
+import ClientContainersDialog from '../components/ClientContainersDialog.vue'
 
 const identity = useIdentityStore()
 const showRecoveryDialog = ref(false)
@@ -591,16 +635,14 @@ const refillStatusText = computed(() => {
     case 'receiving':
       return t('settings.clientRefillProgress', {
         messages: s.messages,
-        done: s.done,
-        clients: s.expected,
+        client: shortClientId(s.servedBy),
       })
     case 'done':
       return t('settings.clientRefillDone', { messages: s.messages })
     case 'partial':
       return t('settings.clientRefillPartial', {
         messages: s.messages,
-        done: s.done,
-        clients: s.expected,
+        client: shortClientId(s.servedBy),
       })
     case 'no_clients':
       return t('settings.clientRefillNoClients')
@@ -629,9 +671,18 @@ async function startRefill() {
   }
 }
 
-function cancelRefill() {
-  cancelClientRefill()
+async function cancelRefill() {
+  await cancelClientRefill()
   notifications.success(t('settings.clientRefillCanceled'), t('settings.clientSync'))
+}
+
+async function respondToRefill(requestId) {
+  await respondToPendingRefill(requestId)
+}
+
+function dismissRefill(requestId) {
+  dismissPendingRefill(requestId)
+  notifications.info(t('settings.clientRefillDismissed'), t('settings.clientSync'))
 }
 
 // Emoji management
@@ -993,6 +1044,7 @@ async function removeSettingsPassword() {
 const exporting = ref(false)
 const showExportDialog = ref(false)
 const showImportDialog = ref(false)
+const showClientContainersDialog = ref(false)
 
 async function onExportOptions(options) {
   showExportDialog.value = false

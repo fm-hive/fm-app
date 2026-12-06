@@ -228,7 +228,7 @@ export const useIdentityStore = defineStore('identity', () => {
 
   // Send a refill request for an echo
   async function sendRefillRequest(echoName, beforeDate = null) {
-    const { apiService } = await import('../services/api.js')
+    const { sendReceiveAndProcess } = await import('../services/message')
     
     // Use current date if not specified
     const before = beforeDate || new Date()
@@ -273,7 +273,7 @@ export const useIdentityStore = defineStore('identity', () => {
       jws: jws
     }
     
-    const response = await apiService.sendReceive({
+    const response = await sendReceiveAndProcess({
       messages: [signedMessage]
     })
 
@@ -286,7 +286,7 @@ export const useIdentityStore = defineStore('identity', () => {
 
   // Send a remote channel subscription request to a hosting node.
   async function sendRemoteSubscribe(echoName, hostNode) {
-    const { apiService } = await import('../services/api.js')
+    const { sendReceiveAndProcess } = await import('../services/message')
 
     const data = {
       proto: 'remote_subscribe',
@@ -316,12 +316,12 @@ export const useIdentityStore = defineStore('identity', () => {
       jws: jws,
     }
 
-    return apiService.sendReceive({ messages: [signedMessage] })
+    return sendReceiveAndProcess({ messages: [signedMessage] })
   }
 
   // Cancel a refill request
   async function cancelRefillRequest(echoName, messageId) {
-    const { apiService } = await import('../services/api.js')
+    const { sendReceiveAndProcess } = await import('../services/message')
 
     const stopData = {
       proto: 'refill',
@@ -351,7 +351,7 @@ export const useIdentityStore = defineStore('identity', () => {
       jws: jws
     }
 
-    const response = await apiService.sendReceive({ messages: [signedMessage] })
+    const response = await sendReceiveAndProcess({ messages: [signedMessage] })
     // Forget the local record once the cancel has been sent.
     clearMyRefillRequest(echoName, messageId)
     return response

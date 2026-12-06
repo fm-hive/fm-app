@@ -78,20 +78,11 @@ export function useOutbox() {
   // use this — the discarded response was why auto-flushed reactions never
   // appeared (#305).
   async function processSendResponse(response, sent) {
-    if (response?.messages?.length > 0) {
-      const { useEchoStore } = await import('../stores/echo')
-      const echo = useEchoStore()
-      const echoByName = {}
-      for (const msg of response.messages) {
-        if (msg._internal) continue
-        const echoName = msg.echo_name || msg.echo || '__netmail__'
-        if (!echoByName[echoName]) echoByName[echoName] = []
-        echoByName[echoName].push(msg)
-      }
-      for (const [name, msgs] of Object.entries(echoByName)) {
-        echo.addMessages(name, msgs)
-      }
-    }
+    // Store received/own echo messages, ACK delivered packets and forward them
+    // to the other devices of this address (#62). Netmail copies are handled by
+    // recordSentEntry below with the separate "sent" op.
+    const { handleSendReceiveResponse } = await import('../services/message')
+    await handleSendReceiveResponse(response)
     for (const { entry, msg } of sent) {
       await recordSentEntry(entry, msg)
     }

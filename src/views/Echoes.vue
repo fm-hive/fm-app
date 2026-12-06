@@ -476,7 +476,7 @@ import { useNotificationsStore } from '../stores/notifications'
 import { apiService } from '../services/api'
 import { senderNameFromData } from '../utils/messages'
 import { hasRestrictedWriters, canWriteToEcho } from '../utils/rules'
-import { createSignedMessage, fetchEchoMessages, sendNetmail } from '../services/message'
+import { createSignedMessage, fetchEchoMessages, sendNetmail, sendReceiveAndProcess } from '../services/message'
 import { sendRefillResponse, countRefillableMessages, refillRequestFromMessage, refillableMessagesFor, refillRequestsForEcho, refillBeforeDate } from '../services/refill'
 import { buildForwardData } from '../utils/forward'
 import { keyService } from '../services/keyService'
@@ -1861,7 +1861,7 @@ async function handleForwardAction(forwardData) {
         // Исходник едет как аттач-бандл (#325), а не сырым JSON в теле.
         const msgData = buildForwardData(forwardData.message, forwardData.comment)
         const signedMessage = await createSignedMessage('echomail', msgData, { echo_name: forwardData.destination })
-        await apiService.sendReceive({ messages: [signedMessage] })
+        await sendReceiveAndProcess({ messages: [signedMessage] })
         notifications.success(t('echoes.forwardedToEcho', { echo: forwardData.destination }), t('echoes.forwardedTitle'))
         break
       }
@@ -1967,7 +1967,7 @@ async function proposeExcommunicate() {
       date: new Date().toISOString()
     }
     const signedMessage = await createSignedMessage('excommunicate', excommData, { echo_name: council })
-    await apiService.sendReceive({ messages: [signedMessage] })
+    await sendReceiveAndProcess({ messages: [signedMessage] })
     notifications.success('Excommunication proposal submitted', 'Excommunicate')
   } catch (err) {
     notifications.error(err.message || 'Failed to submit excommunication', 'Excommunicate Error')

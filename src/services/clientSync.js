@@ -12,17 +12,33 @@
 // clients holding the address's private key can read them.
 import { apiService } from './api'
 import * as crypto from './crypto'
+import { ensurePolicyParams, getPolicyParams } from '../composables/useProtocolPhases'
 
 const CLIENT_ID_KEY = 'fm_client_id'
 const KNOWN_CLIENTS_KEY = 'fm_client_sync_known'
 const CLIENT_ACKS_KEY = 'fm_client_sync_acks'
 const CLIENT_APPENDS_KEY = 'fm_client_sync_appends'
+// Bump when the persisted append queue changes shape. Version 1 was a bare
+// array of already-encrypted payloads written before part splitting existed:
+// such entries may exceed the policy max_message_size and are re-encoded on
+// the first send (#391).
+const CLIENT_APPENDS_VERSION = 2
 // Matches the node's per-request cap for a batched append.
 const CLIENT_APPEND_BATCH = 200
-// Keep the HTTP body under the node's max_request_bytes (default 10 MiB).
+// Keep one client_synchronize request reasonably sized.
 const CLIENT_APPEND_BATCH_BYTES = 4 * 1024 * 1024
+// A part op is still JSON, then JWE/base64; keep the plaintext data well
+// below the server's per-payload limit.
+const PART_OP = 'part'
+const PART_BUFFER_TTL_MS = 10 * 60 * 1000
 export const LIST_CONTAINER = 'client_synchronize'
 export const CLIENT_CONTAINER_PREFIX = 'outbound_client_'
+// Shared, address-wide refill control container: every client reads it
+// (without ACK), so a request is one entry instead of one per client.
+export const REFILL_CONTROL_CONTAINER = 'client_refill_control'
+const partBuffers = new Map()
+// Ops waiting for the policy max_message_size. Never guess a limit.
+let pendingPolicyOps = []
 
 let syncEnabled = false
 let clientId = null
@@ -33,7 +49,8 @@ let clientsCache = []
 let clientListLoaded = false
 // Batched appends and ACKs: one client_synchronize request per poll instead
 // of one request per operation and target device.
-let pendingAppends = loadPendingAppends()
+let pendingAppends = []
+let pendingAppendsLoaded = false
 let batchDepth = 0
 let pendingClientAcks = loadPendingClientAcks()
 // Whether the node accepts client_sync_append inside send_receive (stage 2).
@@ -48,6 +65,173 @@ function randomId() {
   const bytes = new Uint8Array(16)
   try { globalThis.crypto.getRandomValues(bytes) } catch { /* ignore */ }
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Server max_message_size from the accepted network policy. The node uses
+ * policy, not a local config; the client must not invent a limit when the
+ * policy has not loaded yet (#391).
+ */
+export async function policyMaxMessageSize() {
+  const read = () => {
+    try {
+      const params = getPolicyParams()
+      const value = parseInt(params?.max_message_size, 10)
+      return Number.isFinite(value) && value > 0 ? value : null
+    } catch { return null }
+  }
+  let value = read()
+  if (value != null) return value
+  await ensurePolicyParams()
+  return read()
+}
+
+/** Safe plaintext budget for one part op (JWE/base64 adds overhead). */
+function partDataBudget(maxMessageSize) {
+  if (!Number.isFinite(maxMessageSize) || maxMessageSize <= 0) {
+    throw new Error('policy max_message_size is unavailable')
+  }
+  return Math.max(16 * 1024, Math.floor(maxMessageSize * 0.45))
+}
+
+/** UTF-8 length of one code point (avoids encoding every character). */
+function utf8Length(code) {
+  if (code < 0x80) return 1
+  if (code < 0x800) return 2
+  if (code < 0x10000) return 3
+  return 4
+}
+
+/** Split a UTF-8 string without cutting a multi-byte code point. */
+function splitUtf8(text, maxBytes) {
+  const parts = []
+  let start = 0
+  let bytes = 0
+  for (let index = 0; index < text.length;) {
+    const code = text.codePointAt(index)
+    const size = utf8Length(code)
+    if (bytes + size > maxBytes && index > start) {
+      parts.push(text.slice(start, index))
+      start = index
+      bytes = 0
+    }
+    bytes += size
+    index += code > 0xffff ? 2 : 1
+  }
+  if (start < text.length) parts.push(text.slice(start))
+  return parts
+}
+
+/**
+ * Split one client-sync op when its JSON exceeds the safe payload budget.
+ * Small ops are returned as-is; large ops become `part` ops carrying slices
+ * of the original JSON. This keeps each encrypted append below the node's
+ * max_message_size (message text, attachments, refill chunks, blog posts).
+ */
+export function splitClientSyncOp(op, maxBytes) {
+  if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
+    throw new Error('policy max_message_size is unavailable')
+  }
+  let json
+  try { json = JSON.stringify(op) } catch { return [op] }
+  if (new TextEncoder().encode(json).length <= maxBytes) return [op]
+  const chunks = splitUtf8(json, maxBytes)
+  const transferId = randomId()
+  return chunks.map((data, index) => ({
+    op: PART_OP,
+    transferId,
+    index,
+    total: chunks.length,
+    data,
+  }))
+}
+
+/** Reassemble the JSON of a complete part transfer. */
+export function joinPartOps(parts) {
+  if (!Array.isArray(parts) || parts.length === 0) return null
+  const total = Number(parts[0]?.total)
+  if (!Number.isFinite(total) || total !== parts.length) return null
+  const ordered = [...parts].sort((a, b) => Number(a.index) - Number(b.index))
+  if (ordered.some((part, index) => Number(part.index) !== index)) return null
+  return JSON.parse(ordered.map(part => String(part.data || '')).join(''))
+}
+
+/** Buffer one part; returns the reconstructed op and entry ids when complete. */
+function acceptPart(container, op, entryId) {
+  const transferId = String(op.transferId || '')
+  if (!transferId) return null
+  const key = `${container}:${transferId}`
+  let state = partBuffers.get(key)
+  if (!state) {
+    state = {
+      total: Number(op.total),
+      parts: new Map(),
+      ids: new Set(),
+      createdAt: Date.now(),
+    }
+    partBuffers.set(key, state)
+  }
+  if (!Number.isFinite(state.total) || Number(op.total) !== state.total) return null
+  const index = Number(op.index)
+  if (!Number.isInteger(index) || index < 0 || index >= state.total) return null
+  state.parts.set(index, String(op.data || ''))
+  if (entryId != null) state.ids.add(entryId)
+  if (state.parts.size < state.total) return null
+
+  const parts = []
+  for (let i = 0; i < state.total; i++) {
+    if (!state.parts.has(i)) return null
+    parts.push({ index: i, total: state.total, data: state.parts.get(i) })
+  }
+  partBuffers.delete(key)
+  try {
+    return { op: joinPartOps(parts), ids: [...state.ids] }
+  } catch (err) {
+    console.warn('[clientSync] part reassembly failed:', err.message)
+    return { op: null, ids: [...state.ids] }
+  }
+}
+
+/** Decrypt entries, reassemble part transfers and return complete ops. */
+async function collectContainerOps(entries, container, { ack = true } = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) return []
+  const ops = []
+  const ids = []
+  for (const entry of entries) {
+    let op
+    try {
+      op = await decryptPayload(entry.payload)
+    } catch {
+      // Undecryptable entry — ACK it so it is not retried forever.
+      if (entry.id != null) ids.push(entry.id)
+      continue
+    }
+    if (op?.op === PART_OP) {
+      const complete = acceptPart(container, op, entry.id)
+      if (!complete) continue // keep the parts unacked until complete
+      if (complete.op) ops.push(complete.op)
+      ids.push(...complete.ids)
+    } else if (op?.op) {
+      ops.push(op)
+      if (entry.id != null) ids.push(entry.id)
+    } else if (entry.id != null) {
+      ids.push(entry.id)
+    }
+  }
+
+  // A missing part must not pin entries forever. Drop and ACK an incomplete
+  // transfer after a generous timeout; the next poll can request it again.
+  const now = Date.now()
+  for (const [key, state] of partBuffers) {
+    if (!key.startsWith(`${container}:`)) continue
+    if (now - state.createdAt < PART_BUFFER_TTL_MS) continue
+    ids.push(...state.ids)
+    partBuffers.delete(key)
+    console.warn('[clientSync] part transfer timed out:', key)
+  }
+
+  if (ack) queueClientContainerAcks(container, ids)
+  return ops
 }
 
 /** Stable per-browser client id (persisted in localStorage). */
@@ -133,19 +317,37 @@ async function readContainer(name) {
 
 function loadPendingAppends() {
   try {
-    const raw = JSON.parse(localStorage.getItem(CLIENT_APPENDS_KEY) || '[]')
-    if (!Array.isArray(raw)) return []
-    return raw
+    const raw = JSON.parse(localStorage.getItem(CLIENT_APPENDS_KEY) || 'null')
+    const legacy = Array.isArray(raw) || raw?.version !== CLIENT_APPENDS_VERSION
+    const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.entries) ? raw.entries : [])
+    return list
       .filter(entry => entry && typeof entry.name === 'string' && typeof entry.payload === 'string')
-      .map(entry => ({ name: entry.name, payload: entry.payload }))
+      .map(entry => ({
+        name: entry.name,
+        payload: entry.payload,
+        legacy: legacy || entry.legacy === true,
+      }))
   } catch {
     return []
   }
 }
 
+/** Load the persisted queue once, keeping anything queued before loading. */
+function ensurePendingAppendsLoaded() {
+  if (pendingAppendsLoaded) return
+  pendingAppendsLoaded = true
+  const stored = loadPendingAppends()
+  if (stored.length > 0) pendingAppends = stored.concat(pendingAppends)
+}
+
 function savePendingAppends() {
   try {
-    localStorage.setItem(CLIENT_APPENDS_KEY, JSON.stringify(pendingAppends))
+    localStorage.setItem(CLIENT_APPENDS_KEY, JSON.stringify({
+      version: CLIENT_APPENDS_VERSION,
+      entries: pendingAppends.map(entry => (entry.legacy
+        ? { name: entry.name, payload: entry.payload, legacy: true }
+        : { name: entry.name, payload: entry.payload })),
+    }))
   } catch { /* ignore */ }
 }
 
@@ -203,11 +405,71 @@ export function restoreClientContainerAcks(acks) {
   }
 }
 
+let prepareAppendsPromise = null
+
+/**
+ * Make the persisted append queue sendable under the current policy.
+ *
+ * Entries are encrypted when they are queued, so a payload that was written
+ * before part splitting (or before a policy shrink) cannot be split without
+ * decrypting it first. Such entries are decrypted, re-split with the current
+ * max_message_size and encrypted again (#391). Returns false when the policy
+ * is not loaded yet and a legacy entry is waiting for it.
+ */
+async function prepareQueuedAppends() {
+  if (prepareAppendsPromise) return prepareAppendsPromise
+  prepareAppendsPromise = (async () => {
+    ensurePendingAppendsLoaded()
+    if (pendingAppends.length === 0) return true
+    const maxMessageSize = await policyMaxMessageSize()
+    if (maxMessageSize == null) {
+      // Fresh entries were split when queued; legacy ones must wait.
+      return !pendingAppends.some(entry => entry.legacy)
+    }
+    const needsWork = pendingAppends.some(entry =>
+      entry.legacy || entry.payload.length > maxMessageSize)
+    if (!needsWork) return true
+
+    const rebuilt = []
+    for (const entry of pendingAppends) {
+      if (!entry.legacy && entry.payload.length <= maxMessageSize) {
+        rebuilt.push(entry)
+        continue
+      }
+      try {
+        let op
+        try {
+          op = JSON.parse(entry.payload)
+        } catch {
+          op = await decryptPayload(entry.payload)
+        }
+        // A part op is already a fragment; splitting it again would nest part
+        // ops and confuse the receiver.
+        if (!op || typeof op !== 'object' || op.op === PART_OP) {
+          throw new Error('not a splittable operation')
+        }
+        const parts = splitClientSyncOp(op, partDataBudget(maxMessageSize))
+        for (const part of parts) {
+          rebuilt.push({ name: entry.name, payload: await encryptPayload(part) })
+        }
+      } catch (err) {
+        console.warn('[clientSync] dropping unsendable queued append:', entry.name, err.message)
+      }
+    }
+    pendingAppends = rebuilt
+    savePendingAppends()
+    return true
+  })().finally(() => { prepareAppendsPromise = null })
+  return prepareAppendsPromise
+}
+
 /**
  * Take a prefix of the append queue for the next send_receive. The rest stays
- * queued so one poll never exceeds the node's count/body limits.
+ * queued so one poll never exceeds the client batch limits. Oversized legacy
+ * entries are re-encoded first.
  */
-export function takeClientAppends() {
+export async function takeClientAppends() {
+  if (!(await prepareQueuedAppends())) return []
   const entries = []
   let bytes = 0
   while (pendingAppends.length > 0 && entries.length < CLIENT_APPEND_BATCH) {
@@ -215,7 +477,7 @@ export function takeClientAppends() {
     const size = (next.payload || '').length
     if (entries.length > 0 && bytes + size > CLIENT_APPEND_BATCH_BYTES) break
     pendingAppends.shift()
-    entries.push(next)
+    entries.push({ name: next.name, payload: next.payload })
     bytes += size
   }
   if (entries.length > 0) savePendingAppends()
@@ -225,6 +487,7 @@ export function takeClientAppends() {
 /** Put appends back when the send_receive request failed. */
 export function restoreClientAppends(entries) {
   if (!entries || entries.length === 0) return
+  ensurePendingAppendsLoaded()
   pendingAppends = entries.concat(pendingAppends)
   savePendingAppends()
 }
@@ -235,6 +498,7 @@ export function restoreClientAppends(entries) {
  */
 function enqueueAppend(name, payload) {
   if (!syncEnabled || !name || !payload) return false
+  ensurePendingAppendsLoaded()
   pendingAppends.push({ name, payload })
   savePendingAppends()
   return true
@@ -260,13 +524,38 @@ function appendChunks(entries) {
   return chunks
 }
 
+/** Move ops that waited for policy into the encrypted append queue. */
+async function flushPendingPolicyOps() {
+  if (!syncEnabled || pendingPolicyOps.length === 0) return
+  const maxMessageSize = await policyMaxMessageSize()
+  if (maxMessageSize == null) return
+  const pending = pendingPolicyOps
+  pendingPolicyOps = []
+  try {
+    for (const item of pending) {
+      const parts = splitClientSyncOp(item.obj, partDataBudget(maxMessageSize))
+      for (const name of item.names) {
+        for (const part of parts) {
+          enqueueAppend(name, await encryptPayload(part))
+        }
+      }
+    }
+  } catch (err) {
+    pendingPolicyOps = pending.concat(pendingPolicyOps)
+    console.warn('[clientSync] policy-sized append failed:', err.message)
+  }
+}
+
 /** Send all queued appends in one `client_synchronize` request. */
 export async function flushClientAppends() {
   if (!syncEnabled) {
     pendingAppends = []
+    pendingPolicyOps = []
     savePendingAppends()
     return 0
   }
+  await flushPendingPolicyOps()
+  if (!(await prepareQueuedAppends())) return 0
   if (pendingAppends.length === 0) return 0
   const entries = pendingAppends
   pendingAppends = []
@@ -304,16 +593,56 @@ export async function endClientSyncBatch(flush = true) {
 
 async function appendEntry(name, obj) {
   if (!syncEnabled) return false
-  const payload = await encryptPayload(obj)
-  return enqueueAppend(name, payload)
+  const maxMessageSize = await policyMaxMessageSize()
+  if (maxMessageSize == null) {
+    // Do not guess 1 MiB when the policy is unavailable; retry after it loads.
+    pendingPolicyOps.push({ names: [name], obj })
+    return true
+  }
+  const ops = splitClientSyncOp(obj, partDataBudget(maxMessageSize))
+  for (const op of ops) {
+    const payload = await encryptPayload(op)
+    if (!enqueueAppend(name, payload)) return false
+  }
+  return true
 }
 
 /**
- * Queue an arbitrary op for a client-sync container. Used by the refill
- * protocol; the caller flushes or lets the next poll send it.
+ * Encrypt and send one op immediately instead of persisting it in the append
+ * queue. A full mailbox refill produces tens of megabytes of encrypted parts:
+ * localStorage cannot hold them (the quota is a few megabytes), so the refill
+ * responder must stream the parts to the node in batches (#391).
  */
-export async function enqueueClientSyncOp(name, obj) {
-  return appendEntry(name, obj)
+export async function sendClientSyncOp(name, obj) {
+  if (!syncEnabled || !name || !obj) return false
+  const maxMessageSize = await policyMaxMessageSize()
+  // A refill op can be huge; do not park it in the in-memory/localStorage
+  // queue without a policy limit. The caller shows an error and can retry.
+  if (maxMessageSize == null) return false
+  const entries = []
+  for (const op of splitClientSyncOp(obj, partDataBudget(maxMessageSize))) {
+    entries.push({ name, payload: await encryptPayload(op) })
+  }
+  for (const chunk of appendChunks(entries)) {
+    await apiService.clientSynchronize({ action: 'append', entries: chunk })
+  }
+  return true
+}
+
+/**
+ * Read and decrypt a container without ACKing its entries. Used for shared
+ * containers (the client list and refill control) that every device must see.
+ */
+export async function readContainerOps(name) {
+  const entries = await readContainer(name)
+  const out = []
+  for (const entry of entries) {
+    try {
+      const op = await decryptPayload(entry.payload)
+      if (op?.op) out.push({ id: entry.id, op })
+    } catch { /* ignore an entry we cannot decrypt */ }
+  }
+  return out
 }
 
 /**
@@ -322,16 +651,12 @@ export async function enqueueClientSyncOp(name, obj) {
  */
 export async function listClients() {
   const entries = await readContainer(LIST_CONTAINER)
+  const ops = await collectContainerOps(entries, LIST_CONTAINER, { ack: false })
   const set = new Set()
-  for (const entry of entries) {
-    try {
-      const op = await decryptPayload(entry.payload)
-      if (!op || !op.client) continue
-      if (op.op === 'remove') set.delete(op.client)
-      else set.add(op.client)
-    } catch {
-      // Undecryptable entry (another key) — ignore.
-    }
+  for (const op of ops) {
+    if (!op?.client) continue
+    if (op.op === 'remove') set.delete(op.client)
+    else set.add(op.client)
   }
   clientsCache = [...set]
   clientListLoaded = true
@@ -393,18 +718,32 @@ export async function broadcastOp(op) {
     return 0
   }
 
-  let payload
+  const maxMessageSize = await policyMaxMessageSize()
+  if (maxMessageSize == null) {
+    pendingPolicyOps.push({
+      names: others.map(other => CLIENT_CONTAINER_PREFIX + other),
+      obj: op,
+    })
+    if (batchDepth === 0) await flushClientAppends()
+    return others.length
+  }
+  let payloads
   try {
-    // Encrypt once: the same ciphertext is valid for every target container
-    // of this address (the node re-encrypts it with the user's key anyway).
-    payload = await encryptPayload(op)
+    // Encrypt each (possibly split) part once: the same ciphertext is valid
+    // for every target container of this address (the node re-encrypts it
+    // with the user's key anyway).
+    payloads = await Promise.all(
+      splitClientSyncOp(op, partDataBudget(maxMessageSize)).map(encryptPayload),
+    )
   } catch (err) {
     console.warn('[clientSync] upload failed:', err.message)
     if (batchDepth === 0) await flushClientAppends()
     return 0
   }
   for (const other of others) {
-    enqueueAppend(CLIENT_CONTAINER_PREFIX + other, payload)
+    for (const payload of payloads) {
+      enqueueAppend(CLIENT_CONTAINER_PREFIX + other, payload)
+    }
   }
   if (batchDepth === 0) await flushClientAppends()
   return others.length
@@ -443,19 +782,7 @@ export async function pollOwnContainer() {
   }
   if (entries.length === 0) return []
 
-  const ops = []
-  const ids = []
-  for (const entry of entries) {
-    ids.push(entry.id)
-    try {
-      const op = await decryptPayload(entry.payload)
-      if (op && op.op) ops.push(op)
-    } catch {
-      // Undecryptable entry — ACK it anyway so it is not retried forever.
-    }
-  }
-  queueClientContainerAcks(name, ids)
-  return ops
+  return collectContainerOps(entries, name)
 }
 
 /**
@@ -464,16 +791,12 @@ export async function pollOwnContainer() {
  */
 export async function applyClientListEntries(entries) {
   if (!Array.isArray(entries)) return clientsCache
+  const ops = await collectContainerOps(entries, LIST_CONTAINER, { ack: false })
   const set = new Set()
-  for (const entry of entries) {
-    try {
-      const op = await decryptPayload(entry.payload)
-      if (!op || !op.client) continue
-      if (op.op === 'remove') set.delete(op.client)
-      else set.add(op.client)
-    } catch {
-      // Undecryptable entry (another key) — ignore.
-    }
+  for (const op of ops) {
+    if (!op?.client) continue
+    if (op.op === 'remove') set.delete(op.client)
+    else set.add(op.client)
   }
   clientsCache = [...set]
   clientListLoaded = true
@@ -484,21 +807,9 @@ export async function applyClientListEntries(entries) {
  * Apply this client's own container entries embedded in a send_receive
  * response: decrypt them, ACK the entries and return the ops to process.
  */
-export async function applyOwnContainerEntries(name, entries) {
+export async function applyOwnContainerEntries(name, entries, { ack = true } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) return []
-  const ops = []
-  const ids = []
-  for (const entry of entries) {
-    ids.push(entry.id)
-    try {
-      const op = await decryptPayload(entry.payload)
-      if (op && op.op) ops.push(op)
-    } catch {
-      // Undecryptable entry — ACK it anyway so it is not retried forever.
-    }
-  }
-  queueClientContainerAcks(name, ids)
-  return ops
+  return collectContainerOps(entries, name, { ack })
 }
 
 /**
@@ -571,8 +882,11 @@ export function resetClientSync() {
   clientsCache = []
   clientListLoaded = false
   pendingAppends = []
+  pendingAppendsLoaded = false
   batchDepth = 0
   pendingClientAcks = {}
+  partBuffers.clear()
+  pendingPolicyOps = []
   syncAppendSupported = false
   try {
     localStorage.removeItem(CLIENT_ACKS_KEY)

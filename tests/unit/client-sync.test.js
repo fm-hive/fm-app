@@ -55,6 +55,7 @@ function payloadOf(entry) {
 describe('client synchronize', () => {
   beforeEach(() => {
     localStorage.clear()
+    localStorage.setItem('fm_policy_params', JSON.stringify({ max_message_size: '1048576' }))
     setActivePinia(createPinia())
     resetClientSync()
     vi.clearAllMocks()

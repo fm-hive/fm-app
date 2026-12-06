@@ -261,8 +261,7 @@ import { useNotificationsStore } from '../stores/notifications'
 import { usePolling } from '../composables/usePolling'
 import SenderLabel from '../components/SenderLabel.vue'
 import { useDrafts } from '../composables/useDrafts'
-import { sendNetmail, createSignedMessage } from '../services/message'
-import { apiService } from '../services/api'
+import { sendNetmail, createSignedMessage, sendReceiveAndProcess } from '../services/message'
 import * as db from '../services/db'
 import ForwardDialog from '../components/ForwardDialog.vue'
 import MessageActions from '../components/MessageActions.vue'
@@ -662,7 +661,7 @@ async function handleForwardAction(forwardData) {
         body: text,
         timestamp: Math.floor(Date.now() / 1000),
       }, { echo_name: forwardData.destination })
-      await apiService.sendReceive({ messages: [signed] })
+      await sendReceiveAndProcess({ messages: [signed] })
     } else if (forwardData.type === 'netmail') {
       await sendNetmail(forwardData.destination, {
         subject: msgData.subject ? `Forward: ${msgData.subject}` : 'Forwarded message',

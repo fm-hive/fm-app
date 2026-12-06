@@ -41,8 +41,15 @@ describe('resolveRefillMaxMessageSize', () => {
     expect(resolveRefillMaxMessageSize(echoes, 'E')).toBe(2048)
   })
 
-  it('falls back to the 1MB default', () => {
-    expect(resolveRefillMaxMessageSize([], 'Anything')).toBe(1048576)
+  it('uses the network policy when echo rules do not set a limit', () => {
+    localStorage.setItem('fm_policy_params', JSON.stringify({ max_message_size: '4096' }))
+    expect(resolveRefillMaxMessageSize([], 'Anything')).toBe(4096)
+    localStorage.clear()
+  })
+
+  it('returns null when neither echo rules nor policy define a limit', () => {
+    localStorage.clear()
+    expect(resolveRefillMaxMessageSize([], 'Anything')).toBeNull()
   })
 })
 

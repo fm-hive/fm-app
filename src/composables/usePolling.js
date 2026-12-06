@@ -10,6 +10,9 @@ import { useNotificationsStore } from '../stores/notifications'
 // 30s timer and the node saw several identical poll requests (issue #257).
 const status = ref('idle') // 'idle' | 'polling' | 'ok' | 'error'
 const lastPollTime = ref(null)
+// Last poll failure text. Shown in the toolbar tooltip/toast instead of only
+// a generic "err" marker (fm-app#391).
+const lastError = ref('')
 const pollVersion = ref(0)
 let timer = null
 let inFlight = false
@@ -83,11 +86,13 @@ export function usePolling() {
       // address; adopt it before the next send (issue #280).
       await identity.syncAdminStatus()
       status.value = 'ok'
+      lastError.value = ''
       lastPollTime.value = new Date()
       pollVersion.value++
     } catch (err) {
       if (err.message.includes('Authentication failed')) {
         status.value = 'idle'
+        lastError.value = ''
         return
       }
       if (err.message.includes('No policy signature')) {
@@ -114,10 +119,12 @@ export function usePolling() {
       if (err?.status === 429 || /429|Too many requests/i.test(err.message || '')) {
         // Node request limit (issue #209): show it in the status, not as a toast.
         status.value = 'rateLimited'
+        lastError.value = err.message || ''
         return
       }
       console.warn('[poll] send_receive failed:', err.message)
       status.value = 'error'
+      lastError.value = err.message || String(err)
     }
   }
 
@@ -173,7 +180,7 @@ export function usePolling() {
     if (activeInstances === 0) stopTimer()
   })
 
-  return { status, lastPollTime, pollVersion, poll, forcePoll }
+  return { status, lastError, lastPollTime, pollVersion, poll, forcePoll }
 }
 
 /** Вернуть текст, если сообщение — это ошибка от ноды (data.type === 'error') */
