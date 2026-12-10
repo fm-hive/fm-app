@@ -121,7 +121,7 @@ async function handleScannedUrl(url) {
     return
   }
   if (confirm(t('qr.mergeConfirm', { url: invite.baseUrl }))) {
-    emit('scanned', { url: invite.baseUrl, pubkey: invite.pubkey, address: invite.address })
+    emit('scanned', { url: invite.baseUrl, pubkey: invite.pubkey, kem: invite.kem, address: invite.address })
   }
 }
 

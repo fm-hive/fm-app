@@ -190,7 +190,7 @@ export async function buildNetmailMessage(recipientAddress, data) {
   // Шифруем тело сообщения для получателя через JWE (ChaCha20-Poly1305)
   const plaintext = JSON.stringify(data)
   const plaintextBytes = new TextEncoder().encode(plaintext)
-  const jweToken = await crypto.encryptJWE(plaintextBytes, keyInfo.x25519PublicKey)
+  const jweToken = await crypto.encryptJWE(plaintextBytes, keyInfo.x25519PublicKey, keyInfo.mlkemPublicKey)
 
   // Формируем подписанное сообщение: data пустая, контент в jwe
   const timestamp = Math.floor(Date.now() / 1000)
@@ -250,7 +250,7 @@ async function handlePubkeyRequest(requestData) {
     const settingsStore = useSettingsStore()
     if (settingsStore.privacy?.autoSendPubkey) {
       try {
-        await sendPubkeyResponse(requestData.address, requestData.requestor_pubkey)
+        await sendPubkeyResponse(requestData.address, requestData.requestor_pubkey, requestData.requestor_kem_key)
         console.log('[pubkey] auto-responded to', requestData.address, '(previously responded)')
       } catch (err) {
         console.error('[pubkey] auto-respond failed:', err)
@@ -272,7 +272,7 @@ async function handlePubkeyRequest(requestData) {
   
   if (autoSend) {
     try {
-      await sendPubkeyResponse(requestData.address, requestData.requestor_pubkey)
+      await sendPubkeyResponse(requestData.address, requestData.requestor_pubkey, requestData.requestor_kem_key)
       keyService.addRespondedPubkey(requestData.address)
       notifications.success(`Public key automatically sent to ${requestData.address}`)
     } catch (err) {
@@ -292,7 +292,7 @@ async function handlePubkeyRequest(requestData) {
           label: 'Send',
           handler: async () => {
             try {
-              await sendPubkeyResponse(requestData.address, requestData.requestor_pubkey)
+              await sendPubkeyResponse(requestData.address, requestData.requestor_pubkey, requestData.requestor_kem_key)
             } catch (err) {
               console.error('Failed to send pubkey response:', err)
             }
@@ -319,7 +319,7 @@ async function handlePubkeyRequest(requestData) {
  * Шифрует ответ (pubkey_response) через JWE, используя X25519 запросившего,
  * и отправляет как netmail.
  */
-async function sendPubkeyResponse(requesterAddress, requestorPubkeyBase64) {
+async function sendPubkeyResponse(requesterAddress, requestorPubkeyBase64, requestorKEMBase64 = '') {
   const identity = useIdentityStore()
   
   // Декодируем Ed25519 публичный ключ запросившего из base64
@@ -334,11 +334,20 @@ async function sendPubkeyResponse(requesterAddress, requestorPubkeyBase64) {
     throw new Error('KEY_CONVERSION_FAILED')
   }
   
+  let requestorKEMPublicKey = null
+  if (requestorKEMBase64) {
+    try {
+      requestorKEMPublicKey = Uint8Array.from(atob(requestorKEMBase64), c => c.charCodeAt(0))
+    } catch (err) {
+      console.warn('[pubkey] invalid requestor ML-KEM key:', err)
+    }
+  }
   // Формируем данные ответа: адрес, ключ, отпечаток
   const responseData = {
     type: 'pubkey_response',
     address: identity.user.address,
     sign_public_key: btoa(String.fromCharCode(...identity.signPublicKey)),
+    kem_public_key: identity.mlkemPublicKey ? btoa(String.fromCharCode(...identity.mlkemPublicKey)) : '',
     key_thumbprint: identity.keyThumbprint,
     requestor_pubkey: requestorPubkeyBase64
   }
@@ -347,7 +356,7 @@ async function sendPubkeyResponse(requesterAddress, requestorPubkeyBase64) {
   const plaintextBytes = new TextEncoder().encode(plaintext)
   
   // Шифруем ответ для запросившего
-  const jweToken = await crypto.encryptJWE(plaintextBytes, requestorX25519Pubkey)
+  const jweToken = await crypto.encryptJWE(plaintextBytes, requestorX25519Pubkey, requestorKEMPublicKey)
   
   // Создаём подписанный netmail: data пустая, подпись над пустой строкой
   const timestamp = Math.floor(Date.now() / 1000)
@@ -388,7 +397,11 @@ async function processIncomingMessage(msg) {
     const identity = useIdentityStore()
     if (identity.x25519PrivateKey) {
       try {
-        const plaintextBytes = await crypto.decryptJWE(msg.jwe, identity.x25519PrivateKey)
+        const plaintextBytes = await crypto.decryptJWE(msg.jwe, identity.x25519PrivateKey, {
+      mlkemSecretKey: identity.mlkemSecretKey,
+      mlkemPublicKey: identity.mlkemPublicKey,
+      x25519PublicKey: identity.x25519PublicKey,
+    })
         const plaintext = new TextDecoder().decode(plaintextBytes)
         console.log('[msg] JWE decrypted', 'msg_id', msg.message_id, 'plaintext_len', plaintext.length)
         // Парсим расшифрованный JSON

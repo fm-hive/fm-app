@@ -14,8 +14,11 @@ export const useIdentityStore = defineStore('identity', () => {
     const passwordRequired = ref(false) // Whether password is required to unlock keys
     const nodeEd25519PublicKey = ref(null) // Node's Ed25519 public key (from policy)
     const nodeX25519PublicKey = ref(null) // Node's X25519 public key (derived from Ed25519)
+    const nodeKEMPublicKey = ref(null) // Node's ML-KEM-768 public key
     const x25519PrivateKey = ref(null) // User's X25519 private key for decryption (derived from Ed25519)
     const x25519PublicKey = ref(null) // User's X25519 public key for encryption (derived from Ed25519)
+    const mlkemSecretKey = ref(null) // User's ML-KEM-768 secret key (derived from Ed25519 seed)
+    const mlkemPublicKey = ref(null) // User's ML-KEM-768 public key
     const keyThumbprint = ref(null) // Base64url SHA256 thumbprint of signPublicKey
     // Own active refill requests: { [echoName]: { messageId, before, sentAt } }.
     // The node does not echo the requester's own refill request back, so we keep
@@ -124,6 +127,16 @@ export const useIdentityStore = defineStore('identity', () => {
     } catch (err) {
       console.warn('Failed to compute X25519 public key:', err)
       x25519PublicKey.value = null
+    }
+    // Derive post-quantum KEM key pair from the same Ed25519 seed.
+    try {
+      const kem = crypto.deriveMLKEMKeyPair(privateKeyBytes)
+      mlkemSecretKey.value = kem.secretKey
+      mlkemPublicKey.value = kem.publicKey
+    } catch (err) {
+      console.warn('Failed to derive ML-KEM key pair:', err)
+      mlkemSecretKey.value = null
+      mlkemPublicKey.value = null
     }
     // Auto-save to keystore (unencrypted if no password)
     try {
@@ -369,6 +382,8 @@ export const useIdentityStore = defineStore('identity', () => {
     keyThumbprint.value = null
     x25519PrivateKey.value = null
     x25519PublicKey.value = null
+    mlkemSecretKey.value = null
+    mlkemPublicKey.value = null
     myRefillRequests.value = {}
   }
 
@@ -409,6 +424,13 @@ export const useIdentityStore = defineStore('identity', () => {
       // Derive X25519 public key for encryption
       try {
         x25519PublicKey.value = crypto.ed25519PublicKeyToX25519(loadedPublicKey)
+        try {
+          const kem = crypto.deriveMLKEMKeyPair(loadedPrivateKey)
+          mlkemSecretKey.value = kem.secretKey
+          mlkemPublicKey.value = kem.publicKey
+        } catch (err) {
+          console.warn('Failed to derive ML-KEM key pair:', err)
+        }
       } catch (err) {
         console.warn('Failed to compute X25519 public key:', err)
       }
@@ -447,6 +469,13 @@ export const useIdentityStore = defineStore('identity', () => {
     // Compute X25519 public key for encryption
     try {
       x25519PublicKey.value = crypto.ed25519PublicKeyToX25519(publicKey.value)
+      try {
+        const kem = crypto.deriveMLKEMKeyPair(privateKey.value)
+        mlkemSecretKey.value = kem.secretKey
+        mlkemPublicKey.value = kem.publicKey
+      } catch (err) {
+        console.warn('Failed to derive ML-KEM key pair:', err)
+      }
     } catch (err) {
       console.warn('Failed to compute X25519 public key:', err)
       x25519PublicKey.value = null
@@ -505,6 +534,13 @@ export const useIdentityStore = defineStore('identity', () => {
     // Derive X25519 public key for encryption
     try {
       x25519PublicKey.value = crypto.ed25519PublicKeyToX25519(importedPublicKey)
+      try {
+        const kem = crypto.deriveMLKEMKeyPair(importedPrivateKey)
+        mlkemSecretKey.value = kem.secretKey
+        mlkemPublicKey.value = kem.publicKey
+      } catch (err) {
+        console.warn('Failed to derive ML-KEM key pair:', err)
+      }
     } catch (err) {
       console.warn('Failed to compute X25519 public key:', err)
     }
@@ -841,6 +877,31 @@ export const useIdentityStore = defineStore('identity', () => {
   }
 
   // Load node public key from localStorage on store initialization
+  function loadNodeKEMPublicKey() {
+    const stored = localStorage.getItem('fm_node_kem_public_key')
+    if (stored) {
+      try {
+        nodeKEMPublicKey.value = Uint8Array.from(atob(stored), c => c.charCodeAt(0))
+      } catch (e) {
+        console.warn('[identity] failed to load node ML-KEM public key', e)
+        localStorage.removeItem('fm_node_kem_public_key')
+      }
+    }
+  }
+
+  function setNodeKEMPublicKey(key) {
+    nodeKEMPublicKey.value = key || null
+    try {
+      if (nodeKEMPublicKey.value) {
+        localStorage.setItem('fm_node_kem_public_key', btoa(String.fromCharCode(...nodeKEMPublicKey.value)))
+      } else {
+        localStorage.removeItem('fm_node_kem_public_key')
+      }
+    } catch (err) {
+      console.warn('[identity] failed to save node ML-KEM public key', err)
+    }
+  }
+
   function loadNodePublicKey() {
     const stored = localStorage.getItem('fm_node_public_key')
     if (stored) {
@@ -854,6 +915,7 @@ export const useIdentityStore = defineStore('identity', () => {
     }
   }
   loadNodePublicKey()
+  loadNodeKEMPublicKey()
 
   /**
    * Set node's X25519 public key
@@ -877,8 +939,11 @@ export const useIdentityStore = defineStore('identity', () => {
       passwordRequired,
       nodeEd25519PublicKey,
       nodeX25519PublicKey,
+      nodeKEMPublicKey,
       x25519PrivateKey,
       x25519PublicKey,
+      mlkemSecretKey,
+      mlkemPublicKey,
       hasKeys,
       isModerator,
       isAdmin,
@@ -890,6 +955,7 @@ export const useIdentityStore = defineStore('identity', () => {
       setNewcomersEchoName,
       setNodePublicKey,
       setNodeX25519PublicKey,
+      setNodeKEMPublicKey,
       clear,
       hasStoredKeys,
       isKeyEncrypted,

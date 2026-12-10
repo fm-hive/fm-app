@@ -62,6 +62,9 @@ export function usePolicy() {
       let phase1Data = null
       if (apiService.nodeX25519PublicKey && identity.publicKey) {
         phase1Data = { pubkey: btoa(String.fromCharCode(...identity.publicKey)) }
+        if (identity.mlkemPublicKey) {
+          phase1Data.kem_pubkey = btoa(String.fromCharCode(...identity.mlkemPublicKey))
+        }
       }
       console.log('[usePolicy] calling apiService.policy...')
       const phase1Response = await apiService.policy(phase1Data, false)
@@ -93,6 +96,17 @@ export function usePolicy() {
       const nodeEd25519PublicKey = Uint8Array.from(atob(nodeSigPkeyB64), c => c.charCodeAt(0))
       identity.setNodePublicKey(nodeEd25519PublicKey)
       
+      let nodeKEMPublicKey = null
+      if (phase1Response.kem_pkey) {
+        try {
+          nodeKEMPublicKey = Uint8Array.from(atob(phase1Response.kem_pkey), c => c.charCodeAt(0))
+          identity.setNodeKEMPublicKey?.(nodeKEMPublicKey)
+          apiService.setNodeKEMPublicKey?.(nodeKEMPublicKey)
+        } catch (err) {
+          console.warn('[usePolicy] failed to parse node ML-KEM key:', err)
+        }
+      }
+
       // Store node key in keyService for message signature verification
       const { keyService } = await import('../services/keyService')
       const keyThumbprint = await crypto.computeThumbprint(nodeEd25519PublicKey)
@@ -100,6 +114,7 @@ export function usePolicy() {
         signPublicKey: nodeEd25519PublicKey,
         keyThumbprint: keyThumbprint,
         x25519PublicKey: null,
+        mlkemPublicKey: nodeKEMPublicKey,
       })
       keyService.saveToStorage()
       
@@ -128,6 +143,33 @@ export function usePolicy() {
       const parsedPolicy = parsePolicyJWS(policyJWS)
       console.log('[usePolicy] parsedPolicy:', parsedPolicy)
       policyData.value = parsedPolicy
+      if (parsedPolicy?.kem_public_key) {
+        try {
+          const signedKEM = Uint8Array.from(atob(parsedPolicy.kem_public_key), c => c.charCodeAt(0))
+          if (!nodeKEMPublicKey || signedKEM.length !== nodeKEMPublicKey.length ||
+              signedKEM.some((byte, i) => byte !== nodeKEMPublicKey[i])) {
+            nodeKEMPublicKey = signedKEM
+            identity.setNodeKEMPublicKey?.(nodeKEMPublicKey)
+            apiService.setNodeKEMPublicKey?.(nodeKEMPublicKey)
+            keyService.keyCache.set(':0:0', {
+              signPublicKey: nodeEd25519PublicKey,
+              keyThumbprint: keyThumbprint,
+              x25519PublicKey: identity.nodeX25519PublicKey,
+              mlkemPublicKey: nodeKEMPublicKey,
+            })
+            keyService.saveToStorage()
+          }
+        } catch (err) {
+          console.warn('[usePolicy] failed to parse signed node ML-KEM key:', err)
+        }
+      }
+      if (!nodeKEMPublicKey) {
+        // A legacy node (or a policy without the signed KEM key) must not
+        // inherit the ML-KEM key of a previously used network: clear it so
+        // envelopes fall back to JWE v1.
+        identity.setNodeKEMPublicKey?.(null)
+        apiService.setNodeKEMPublicKey?.(null)
+      }
       console.log('[usePolicy] policyData.value set')
 
       // Snapshot the previously cached policy BEFORE overwriting fm_policy_full
@@ -237,6 +279,9 @@ export function usePolicy() {
         policy: userPolicyJWS,
         sig_pkey: userSigPkeyB64,
         name: effectiveName,
+      }
+      if (identity.mlkemPublicKey) {
+        phase2Data.kem_pubkey = btoa(String.fromCharCode(...identity.mlkemPublicKey))
       }
       if (invite?.voucher) {
         phase2Data.voucher = invite.voucher

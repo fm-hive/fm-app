@@ -163,6 +163,7 @@ const mergeQrUrl = computed(() => {
   if (!nodeUrl.value) return ''
   return buildInviteURL(apiUrlToAppUrl(nodeUrl.value), {
     pubkey: identity.nodeEd25519PublicKey || null,
+    kem: identity.nodeKEMPublicKey || null,
     address: nodeAddressFromUser(identity.user?.address) || null,
   })
 })
@@ -211,20 +212,21 @@ async function processManualUrl() {
     return
   }
   if (confirm(t('qr.mergeConfirm', { url: invite.baseUrl }))) {
-    onScanned({ url: invite.baseUrl, pubkey: invite.pubkey, address: invite.address })
+    onScanned({ url: invite.baseUrl, pubkey: invite.pubkey, kem: invite.kem, address: invite.address })
   }
 
 }
 
 // Merge initiation: the request goes to OUR node (apiService keeps our base URL)
 // and carries the peer's URL + public key from the scanned QR.
-async function onScanned({ url, pubkey, address }) {
+async function onScanned({ url, pubkey, kem, address }) {
   try {
     console.log(url, pubkey, address)
     const response = await apiService.merge({
       url,
       address: address || undefined,
       pubkey: pubkey ? bytesToBase64(pubkey) : undefined,
+      kem_pubkey: kem ? bytesToBase64(kem) : undefined,
     })
     if (response?.status === 'merge_proposed') {
       notifications.success(t('admin.mergeProposed'), t('admin.mergeTitle'))

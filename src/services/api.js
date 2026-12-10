@@ -9,6 +9,7 @@ class ApiService {
     this.baseURL = baseURL || apiBasePath()
     this.address = null // FM address (e.g., :0:1)
     this.nodeX25519PublicKey = null // Node's X25519 public key for envelope encryption
+    this.nodeKEMPublicKey = null // Node's ML-KEM-768 public key for hybrid envelopes
   }
 
   setAddress(address) {
@@ -17,6 +18,10 @@ class ApiService {
 
   setNodeX25519PublicKey(publicKey) {
     this.nodeX25519PublicKey = publicKey
+  }
+
+  setNodeKEMPublicKey(publicKey) {
+    this.nodeKEMPublicKey = publicKey
   }
 
   setBaseURL(baseURL) {
@@ -66,7 +71,11 @@ class ApiService {
         const identity = useIdentityStore()
         if (identity.x25519PrivateKey) {
           const cryptoMod = await import('./crypto.js')
-          const decryptedBytes = await cryptoMod.decryptJWE(responseData.jwe, identity.x25519PrivateKey)
+          const decryptedBytes = await cryptoMod.decryptJWE(responseData.jwe, identity.x25519PrivateKey, {
+            mlkemSecretKey: identity.mlkemSecretKey,
+            mlkemPublicKey: identity.mlkemPublicKey,
+            x25519PublicKey: identity.x25519PublicKey,
+          })
           const decryptedStr = new TextDecoder().decode(decryptedBytes)
           const controlData = JSON.parse(decryptedStr)
           return controlData.data !== undefined ? controlData.data : controlData
@@ -112,7 +121,7 @@ class ApiService {
       try {
         const plaintext = JSON.stringify(controlData)
         const plaintextBytes = new TextEncoder().encode(plaintext)
-        const jweToken = await crypto.encryptJWE(plaintextBytes, this.nodeX25519PublicKey)
+        const jweToken = await crypto.encryptJWE(plaintextBytes, this.nodeX25519PublicKey, this.nodeKEMPublicKey)
         envelope.jwe = jweToken
         console.log('[API] Envelope encrypted for node')
       } catch (err) {

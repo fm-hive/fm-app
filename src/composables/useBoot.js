@@ -95,6 +95,8 @@ export function useBoot() {
               const x25519 = ed25519PublicKeyToX25519(key)
               identity.setNodeX25519PublicKey(x25519)
               apiService.setNodeX25519PublicKey(x25519)
+              identity.setNodeKEMPublicKey?.(null)
+              apiService.setNodeKEMPublicKey?.(null)
             } catch (err) {
               console.warn('Could not derive recovery node key:', err)
             }
@@ -349,6 +351,9 @@ export function useBoot() {
       const x25519 = ed25519PublicKeyToX25519(identity.nodeEd25519PublicKey)
       identity.setNodeX25519PublicKey(x25519)
       apiService.setNodeX25519PublicKey(x25519)
+      if (identity.nodeKEMPublicKey) {
+        apiService.setNodeKEMPublicKey?.(identity.nodeKEMPublicKey)
+      }
     } catch (err) {
       console.warn('[boot] failed to derive node X25519 key from cache:', err)
     }
@@ -393,13 +398,15 @@ export function useBoot() {
       // keep the in-session override only (the API base is compiled in, #337).
       apiService.setBaseURL(invite.baseUrl)
     }
-    saveInvite({ pubkey: invite.pubkey, voucher: invite.voucher })
+    saveInvite({ pubkey: invite.pubkey, kem: invite.kem, voucher: invite.voucher })
     if (invite.pubkey) {
       identity.setNodePublicKey(invite.pubkey)
       try {
         const x25519 = ed25519PublicKeyToX25519(invite.pubkey)
         identity.setNodeX25519PublicKey(x25519)
         apiService.setNodeX25519PublicKey(x25519)
+        identity.setNodeKEMPublicKey?.(invite.kem || null)
+        apiService.setNodeKEMPublicKey?.(invite.kem || null)
       } catch (err) {
         console.warn('[boot] failed to derive node X25519 key from invite:', err)
       }

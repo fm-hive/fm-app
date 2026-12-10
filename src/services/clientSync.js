@@ -292,20 +292,25 @@ async function encryptPayload(obj) {
   const identity = await identityStore()
   if (!identity.x25519PublicKey) throw new Error('no user public key')
   const bytes = new TextEncoder().encode(json)
-  return crypto.encryptJWE(bytes, identity.x25519PublicKey)
+  return crypto.encryptJWE(bytes, identity.x25519PublicKey, identity.mlkemPublicKey)
 }
 
 async function decryptPayload(jwe) {
   const identity = await identityStore()
   if (!identity.x25519PrivateKey) throw new Error('no user private key')
+  const options = {
+    mlkemSecretKey: identity.mlkemSecretKey,
+    mlkemPublicKey: identity.mlkemPublicKey,
+    x25519PublicKey: identity.x25519PublicKey,
+  }
   // The node wraps the client-encrypted payload with the user's public key, so
   // two layers are removed: the node layer and then the client layer.
-  const outer = await crypto.decryptJWE(jwe, identity.x25519PrivateKey)
+  const outer = await crypto.decryptJWE(jwe, identity.x25519PrivateKey, options)
   const outerText = new TextDecoder().decode(outer)
   try {
     return JSON.parse(outerText)
   } catch {
-    const inner = await crypto.decryptJWE(outerText, identity.x25519PrivateKey)
+    const inner = await crypto.decryptJWE(outerText, identity.x25519PrivateKey, options)
     return JSON.parse(new TextDecoder().decode(inner))
   }
 }

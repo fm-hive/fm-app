@@ -1,7 +1,7 @@
 // QR invite helpers: parsing/building invite URLs and local storage.
 //
 // An invite URL looks like:
-//   https://node.example.com?pubkey=<base64url Ed25519>&voucher=<code>
+//   https://node.example.com?pubkey=<base64url Ed25519>&kem=<base64url ML-KEM>&voucher=<code>
 //
 // The public key is the node's Ed25519 key (used to verify the node JWS and to
 // derive the X25519 key that encrypts packets to the node); the voucher code is
@@ -69,7 +69,7 @@ export function nodeAddressFromUser(userAddress) {
 /**
  * Parse an invite URL (or a plain node URL) into its parts.
  * @param {string} url
- * @returns {{baseUrl: string, appUrl: string, pubkey: Uint8Array|null, voucher: string|null, address: string|null}|null}
+ * @returns {{baseUrl: string, appUrl: string, pubkey: Uint8Array|null, kem: Uint8Array|null, voucher: string|null, address: string|null}|null}
  */
 export function parseInviteURL(url) {
   if (!url || typeof url !== 'string') return null
@@ -77,6 +77,7 @@ export function parseInviteURL(url) {
     const parsed = new URL(url)
     const appUrl = (parsed.origin + parsed.pathname).replace(/\/+$/, '') || parsed.origin
     const pubkeyParam = parsed.searchParams.get('pubkey')
+    const kemParam = parsed.searchParams.get('kem')
     const voucherParam = parsed.searchParams.get('voucher')
 
     let pubkey = null
@@ -89,10 +90,21 @@ export function parseInviteURL(url) {
       }
     }
 
+    let kem = null
+    if (kemParam) {
+      try {
+        const bytes = base64UrlDecode(kemParam)
+        if (bytes.length > 0) kem = bytes
+      } catch {
+        kem = null
+      }
+    }
+
     return {
       baseUrl: appUrlToApiUrl(appUrl),
       appUrl,
       pubkey,
+      kem,
       voucher: voucherParam || null,
       address: parsed.searchParams.get('address') || null,
     }
@@ -105,11 +117,11 @@ export function parseInviteURL(url) {
  * Build an invite URL with the node public key, its address and (optionally) a
  * voucher code.
  * @param {string} appUrl - app URL, e.g. https://host/app
- * @param {{pubkey?: Uint8Array|string|null, voucher?: string|null, address?: string|null}} options
+ * @param {{pubkey?: Uint8Array|string|null, kem?: Uint8Array|string|null, voucher?: string|null, address?: string|null}} options
  * @returns {string}
  */
 export function buildInviteURL(appUrl, options = {}) {
-  const { pubkey = null, voucher = null, address = null } = options
+  const { pubkey = null, kem = null, voucher = null, address = null } = options
   const url = new URL(appUrl || window.location.origin)
   // Anchor the invite to the app directory: .../app?pubkey=... becomes
   // .../app/?pubkey=... so relative assets and reverse-proxy routes resolve
@@ -118,6 +130,10 @@ export function buildInviteURL(appUrl, options = {}) {
   if (pubkey) {
     const encoded = typeof pubkey === 'string' ? pubkey : base64UrlEncode(pubkey)
     url.searchParams.set('pubkey', encoded)
+  }
+  if (kem) {
+    const encoded = typeof kem === 'string' ? kem : base64UrlEncode(kem)
+    url.searchParams.set('kem', encoded)
   }
   if (voucher) {
     url.searchParams.set('voucher', voucher)
@@ -137,6 +153,9 @@ export function saveInvite(invite) {
   if (invite?.pubkey) {
     data.pubkey = typeof invite.pubkey === 'string' ? invite.pubkey : base64UrlEncode(invite.pubkey)
   }
+  if (invite?.kem) {
+    data.kem = typeof invite.kem === 'string' ? invite.kem : base64UrlEncode(invite.kem)
+  }
   if (invite?.voucher) {
     data.voucher = invite.voucher
   }
@@ -150,7 +169,7 @@ export function saveInvite(invite) {
 
 /**
  * Load the stored invite.
- * @returns {{pubkey: Uint8Array|null, voucher: string|null}|null}
+ * @returns {{pubkey: Uint8Array|null, kem: Uint8Array|null, voucher: string|null}|null}
  */
 export function loadInvite() {
   try {
@@ -166,8 +185,17 @@ export function loadInvite() {
         pubkey = null
       }
     }
-    if (!pubkey && !data.voucher) return null
-    return { pubkey, voucher: data.voucher || null }
+    let kem = null
+    if (data.kem) {
+      try {
+        const bytes = base64UrlDecode(data.kem)
+        if (bytes.length > 0) kem = bytes
+      } catch {
+        kem = null
+      }
+    }
+    if (!pubkey && !kem && !data.voucher) return null
+    return { pubkey, kem, voucher: data.voucher || null }
   } catch {
     return null
   }

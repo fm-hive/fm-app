@@ -46,7 +46,9 @@ class KeyService {
             signPublicKey: Uint8Array.from(atob(data.signPublicKey), c => c.charCodeAt(0)),
             keyThumbprint: data.keyThumbprint,
             x25519PublicKey: data.x25519PublicKey ? 
-              Uint8Array.from(atob(data.x25519PublicKey), c => c.charCodeAt(0)) : null
+              Uint8Array.from(atob(data.x25519PublicKey), c => c.charCodeAt(0)) : null,
+            mlkemPublicKey: data.mlkemPublicKey ?
+              Uint8Array.from(atob(data.mlkemPublicKey), c => c.charCodeAt(0)) : null
           }
           this.keyCache.set(address, keyInfo)
         }
@@ -87,7 +89,9 @@ class KeyService {
           signPublicKey: btoa(String.fromCharCode(...data.signPublicKey)),
           keyThumbprint: data.keyThumbprint,
           x25519PublicKey: data.x25519PublicKey ? 
-            btoa(String.fromCharCode(...data.x25519PublicKey)) : null
+            btoa(String.fromCharCode(...data.x25519PublicKey)) : null,
+          mlkemPublicKey: data.mlkemPublicKey ?
+            btoa(String.fromCharCode(...data.mlkemPublicKey)) : null
         }
       }
       localStorage.setItem('fm_key_cache', JSON.stringify(cacheObj))
@@ -137,6 +141,10 @@ class KeyService {
     } else {
       console.warn('No sign public key available for requestor_pubkey')
     }
+    let requestorKEM = null
+    if (identity.mlkemPublicKey) {
+      requestorKEM = btoa(String.fromCharCode(...identity.mlkemPublicKey))
+    }
     
     // Формируем service-сообщение
     const serviceMsg = {
@@ -145,6 +153,9 @@ class KeyService {
     }
     if (requestorPubkey) {
       serviceMsg.requestor_pubkey = requestorPubkey
+    }
+    if (requestorKEM) {
+      serviceMsg.requestor_kem_key = requestorKEM
     }
     
     // Отправляем запрос
@@ -208,10 +219,20 @@ class KeyService {
       x25519PublicKey = null
     }
 
+    let mlkemPublicKey = null
+    if (netmailData.kem_public_key) {
+      try {
+        mlkemPublicKey = Uint8Array.from(atob(netmailData.kem_public_key), c => c.charCodeAt(0))
+      } catch (err) {
+        console.warn('Failed to decode ML-KEM public key:', err)
+      }
+    }
+    const previous = this.keyCache.get(address)
     const keyInfo = {
       signPublicKey,
       keyThumbprint: key_thumbprint,
       x25519PublicKey,
+      mlkemPublicKey: mlkemPublicKey || previous?.mlkemPublicKey || null,
     }
 
     this.keyCache.set(address, keyInfo)
@@ -237,6 +258,13 @@ class KeyService {
     const cached = this.keyCache.get(address)
     if (!cached) return null
     return cached.x25519PublicKey
+  }
+
+  /** ML-KEM-768 public key for an address, or null for legacy peers. */
+  getKEMPublicKey(address) {
+    const cached = this.keyCache.get(address)
+    if (!cached) return null
+    return cached.mlkemPublicKey || null
   }
 
   /**

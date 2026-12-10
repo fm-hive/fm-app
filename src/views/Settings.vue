@@ -827,6 +827,7 @@ const inviteUrl = computed(() => {
   const appUrl = apiUrlToAppUrl(apiBaseUrl.value)
   return buildInviteURL(appUrl, {
     pubkey: identity.nodeEd25519PublicKey || null,
+    kem: identity.nodeKEMPublicKey || null,
     voucher: voucherCode.value || null,
     address: nodeAddressFromUser(identity.user?.address) || null,
   })
