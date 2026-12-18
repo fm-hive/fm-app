@@ -22,11 +22,15 @@ export const useSettingsStore = defineStore('settings', () => {
     
     // Notification settings
     notifications: {
+      enabled: true,
       newMessages: true,
       echoSubscriptions: true,
       moderatorActions: true,
       sounds: false,
       desktopAlerts: false,
+      // Per-echo rules: { [echoName]: { enabled, any, toMe, myThreads, fromUsers: [] } }
+      echoRules: {},
+      defaultRule: { any: false, toMe: true, myThreads: true, fromUsers: [] },
     },
     
     // Privacy settings
@@ -140,7 +144,15 @@ export const useSettingsStore = defineStore('settings', () => {
         },
         notifications: {
           ...defaultSettings.notifications,
-          ...(loadedSettings.notifications || {})
+          ...(loadedSettings.notifications || {}),
+          echoRules: {
+            ...(defaultSettings.notifications.echoRules || {}),
+            ...((loadedSettings.notifications || {}).echoRules || {}),
+          },
+          defaultRule: {
+            ...defaultSettings.notifications.defaultRule,
+            ...((loadedSettings.notifications || {}).defaultRule || {}),
+          },
         },
         privacy: {
           ...defaultSettings.privacy,

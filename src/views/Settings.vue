@@ -79,6 +79,28 @@
         </div>
       </div>
 
+      <!-- Notification settings -->
+      <div class="bg-white rounded-lg shadow p-6">
+        <h2 class="text-xl font-bold mb-4">{{ t('settings.notificationsTitle') }}</h2>
+        <div class="space-y-3">
+          <label class="flex items-center">
+            <input type="checkbox" v-model="settings.notifications.enabled" class="rounded text-blue-600 mr-2" />
+            <span class="text-sm text-gray-700 dark:text-gray-300">{{ t('settings.notificationsEnabled') }}</span>
+          </label>
+          <label class="flex items-center">
+            <input type="checkbox" v-model="settings.notifications.desktopAlerts" class="rounded text-blue-600 mr-2" />
+            <span class="text-sm text-gray-700 dark:text-gray-300">{{ t('settings.desktopAlerts') }}</span>
+          </label>
+          <div class="flex items-center gap-2 flex-wrap">
+            <button @click="enableDesktopNotifications" class="px-3 py-1.5 bg-blue-600 text-white rounded text-sm">
+              {{ t('settings.enableDesktopNotifications') }}
+            </button>
+            <span class="text-xs text-gray-500">{{ desktopPermissionLabel }}</span>
+          </div>
+          <p class="text-xs text-gray-500">{{ t('settings.notificationsPerEchoHint') }}</p>
+        </div>
+      </div>
+
       <!-- Node Settings Section -->
       <div class="bg-white rounded-lg shadow p-6">
         <h2 class="text-xl font-bold mb-4">{{ t('settings.nodeSettings') }}</h2>
@@ -582,6 +604,7 @@ import { useSettingsStore } from '../stores/settings'
 import { loadRecoveryNode, clearRecoveryNode } from '../utils/recoveryNode'
 import * as crypto from '../services/crypto'
 import { useNotificationsStore } from '../stores/notifications'
+import { requestDesktopPermission } from '../services/messageNotifications'
 import * as db from '../services/db'
 import * as blogStore from '../services/blogStore'
 import { apiService } from '../services/api'
@@ -623,6 +646,20 @@ function leaveRecoveryNode() {
 }
 const settings = useSettingsStore()
 const notifications = useNotificationsStore()
+const desktopPermission = ref('')
+const desktopPermissionLabel = computed(() => {
+  if (desktopPermission.value === 'granted') return t('settings.desktopGranted')
+  if (desktopPermission.value === 'denied') return t('settings.desktopDenied')
+  if (desktopPermission.value === 'unsupported') return t('settings.desktopUnsupported')
+  return ''
+})
+async function enableDesktopNotifications() {
+  desktopPermission.value = await requestDesktopPermission()
+  if (desktopPermission.value === 'granted') {
+    settings.notifications.desktopAlerts = true
+    await settings.saveSettings()
+  }
+}
 const { t } = useI18n()
 
 // Client-to-client refill (#387).

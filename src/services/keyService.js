@@ -363,6 +363,26 @@ class KeyService {
     this.saveToStorage()
   }
 
+  /** Move a cached contact after a merge reassigned its address. */
+  renameAddress(oldAddress, newAddress) {
+    if (!oldAddress || !newAddress || oldAddress === newAddress) return
+    const entry = this.keyCache.get(oldAddress)
+    if (entry) {
+      this.keyCache.delete(oldAddress)
+      this.keyCache.set(newAddress, entry)
+    }
+    const requested = this.requestedKeys.get(oldAddress)
+    if (requested) {
+      this.requestedKeys.delete(oldAddress)
+      this.requestedKeys.set(newAddress, requested)
+    }
+    if (this.respondedPubkeys.has(oldAddress)) {
+      this.respondedPubkeys.delete(oldAddress)
+      this.respondedPubkeys.set(newAddress, Date.now())
+    }
+    this.saveToStorage()
+  }
+
   /**
    * Очищает кеш и все запросы (для тестирования или выхода).
    */

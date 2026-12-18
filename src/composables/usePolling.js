@@ -51,6 +51,7 @@ export function usePolling() {
       if (messages && messages.length > 0) {
         const echoByName = {}
         const newErrors = []
+        const notificationCandidates = []
         for (const msg of messages) {
           // Пропускаем внутренние протокольные сообщения (pubkey_request/response)
           if (msg._internal) continue
@@ -62,6 +63,8 @@ export function usePolling() {
           const isDup = echo.messages[echoName]?.some(m => m.message_id === msg.message_id)
           if (isDup) {
             msg._isDup = true
+          } else {
+            notificationCandidates.push(msg)
           }
 
           echoByName[echoName].push(msg)
@@ -76,6 +79,17 @@ export function usePolling() {
         }
         for (const [name, msgs] of Object.entries(echoByName)) {
           echo.addMessages(name, msgs)
+        }
+        if (notificationCandidates.length > 0) {
+          try {
+            const { notifyIncomingMessages } = await import('../services/messageNotifications')
+            await notifyIncomingMessages(notificationCandidates, {
+              identity,
+              settings,
+            })
+          } catch (e) {
+            console.warn('[poll] message notifications failed:', e)
+          }
         }
         for (const errText of newErrors) {
           notifications.error(errText, translate('echoes.error'))

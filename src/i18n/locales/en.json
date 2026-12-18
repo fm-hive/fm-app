@@ -635,7 +635,15 @@
     "profileTaglinePlaceholder": "Shown as a separate line under your messages",
     "profileTaglineHint": "Added to the messages you write (echomail and netmail); it can be cleared per message in the composer.",
     "profileShowTearline": "Show tearline",
-    "profileShowTearlineHint": "Appends the client line (fm-app v<version> <address>) to your messages and shows it under the tagline; off by default."
+    "profileShowTearlineHint": "Appends the client line (fm-app v<version> <address>) to your messages and shows it under the tagline; off by default.",
+    "notificationsTitle": "Notifications",
+    "notificationsEnabled": "Enable notifications",
+    "desktopAlerts": "Desktop alerts when enabled",
+    "enableDesktopNotifications": "Allow desktop notifications",
+    "notificationsPerEchoHint": "Per-echo rules are configured from the 🔔 menu of each conference.",
+    "desktopGranted": "Permission granted",
+    "desktopDenied": "Permission denied",
+    "desktopUnsupported": "Not supported by this browser"
   },
   "netmail": {
     "title": "Netmail",
@@ -855,7 +863,9 @@
     "saveTagline": "Save as the default tagline",
     "taglineSaved": "Tagline saved as the default",
     "taglineSaveFailed": "Could not save the tagline",
-    "attachSelected": "Attach selected"
+    "attachSelected": "Attach selected",
+    "toPlaceholder": "To: address (empty = all)",
+    "toHint": "Optional addressee for a direct reply. Tags @address in the body also notify that user."
   },
   "contacts": {
     "title": "Contacts",
@@ -1246,5 +1256,16 @@
     "voucherInvites": "Voucher invites",
     "voucherRequestBody": "Please send a voucher invite for the open node {address}.",
     "leave": "Leave recovery mode"
+  },
+  "notifications": {
+    "title": "Notifications",
+    "enabledForEcho": "Notify about this echo",
+    "anyMessage": "Any new message",
+    "toMe": "Messages addressed to me (@tag or To field)",
+    "myThreads": "Replies in threads I wrote in",
+    "fromUsers": "From these users",
+    "addressSearch": "Name or address",
+    "noUsers": "No selected users",
+    "saved": "Notification rules saved"
   }
 }

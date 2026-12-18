@@ -140,6 +140,10 @@
                 <button @click="showRules = true; showActionsMenu = false" v-if="selectedEchoRules" class="block w-full text-left px-4 py-2.5 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 dark:text-gray-300 flex items-center gap-2">
                   📄 {{ t('echoes.rules') }}
                 </button>
+                <button @click="showNotifications = true; showActionsMenu = false"
+                  class="block w-full text-left px-4 py-2.5 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 dark:text-gray-300 flex items-center gap-2">
+                  🔔 {{ t('notifications.title') }}
+                </button>
                 <button @click="showRefillDialog = true; showActionsMenu = false" class="block w-full text-left px-4 py-2.5 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 dark:text-gray-300 flex items-center gap-2">
                   📥 {{ t('echoes.refill') }}
                 </button>
@@ -355,6 +359,7 @@
     />
     <OutboxDialog :visible="showOutbox" @close="showOutbox = false" @sent="showOutbox = false" />
     <MessageEditor :visible="showMessageEditor" :echo-name="selectedEchoName || ''" :quote="replyQuote" :edit-message="editMessage" @close="closeMessageEditor" @sent="closeMessageEditor" />
+    <EchoNotificationDialog :visible="showNotifications" :echo-name="selectedEchoName || ''" @close="showNotifications = false" />
 
     <!-- Rules popup -->
     <div v-if="showRules && (selectedEchoRulesText || selectedEchoRules)" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 echoes-modal" @click.self="showRules = false">
@@ -493,6 +498,7 @@ import RemoteSubscribeDialog from '../components/RemoteSubscribeDialog.vue'
 import CreateElectionDialog from '../components/CreateElectionDialog.vue'
 import CreateEchoModal from '../components/CreateEchoModal.vue'
 import MessageEditor from '../components/MessageEditor.vue'
+import EchoNotificationDialog from '../components/EchoNotificationDialog.vue'
 import { resolveQueryEcho } from '../utils/routeEcho'
 import { specialEchoName } from '../utils/policyParams'
 import OutboxDialog from '../components/OutboxDialog.vue'
@@ -557,6 +563,7 @@ function openRemoteSubscribe() {
 const mobileSidebarOpen = ref(false)
 const showElection = ref(false)
 const showMessageEditor = ref(false)
+const showNotifications = ref(false)
 const showOutbox = ref(false)
 const outbox = useOutbox()
 const outboxCount = computed(() => outbox.count.value)

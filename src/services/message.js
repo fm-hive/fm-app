@@ -381,6 +381,17 @@ async function sendPubkeyResponse(requesterAddress, requestorPubkeyBase64, reque
  * Если JWE отсутствует — возвращает сообщение как есть.
  */
 async function processIncomingMessage(msg) {
+  if (msg && msg.type === 'merge_address_map') {
+    try {
+      const data = typeof msg.data === 'string' ? JSON.parse(msg.data) : (msg.data || {})
+      const { applyMergeAddressMap } = await import('./addressMap')
+      await applyMergeAddressMap(data.entries || [])
+    } catch (e) {
+      console.warn('[msg] merge address map failed:', e)
+    }
+    msg._internal = true
+    return msg
+  }
   // Messages travel on the wire without the separate `data` field — the content is
   // embedded in the JWS payload. Recover it here so downstream code (display,
   // protocol parsing, refill) keeps working unchanged. Netmail data stays empty

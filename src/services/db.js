@@ -574,3 +574,38 @@ export async function searchMessages({ query, echoName, type, senderAddress, fro
 
   return results.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, limit)
 }
+
+/**
+ * Rewrite the envelope-level sender/recipient address in every stored message
+ * after a network merge. The signed payload/data is intentionally untouched:
+ * the JWS must remain valid, and aliases are used when displaying old fields.
+ */
+export async function renameAddressInMessages(oldAddress, newAddress) {
+  if (!oldAddress || !newAddress || oldAddress === newAddress) return
+  const db = await getDB()
+  const names = [...db.objectStoreNames].filter(name => name !== '__drafts__' && name !== '__trash__')
+  for (const storeName of names) {
+    try {
+      const tx = db.transaction(storeName, 'readwrite')
+      const store = tx.objectStore(storeName)
+      let cursor = await store.openCursor()
+      while (cursor) {
+        const value = cursor.value
+        let changed = false
+        if (value && value.sender_address === oldAddress) {
+          value.sender_address = newAddress
+          changed = true
+        }
+        if (value && value.recipient_address === oldAddress) {
+          value.recipient_address = newAddress
+          changed = true
+        }
+        if (changed) await cursor.update(value)
+        cursor = await cursor.continue()
+      }
+      await tx.done
+    } catch (e) {
+      console.warn('[db] rename address failed', storeName, e)
+    }
+  }
+}

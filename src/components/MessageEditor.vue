@@ -18,6 +18,16 @@
           <option v-for="addr in knownAddresses" :key="addr" :value="addr" />
         </datalist>
         <input v-else :value="blog ? blogName : echoName" disabled class="w-full p-2 border rounded dark:bg-gray-700 dark:border-gray-600 dark:text-gray-300 text-sm" />
+        <!-- Optional addressee for echomail (metadata for direct replies/tags). -->
+        <div v-if="!blog && !netmail" class="mt-2">
+          <input v-model="to" list="editor-known-addresses"
+            class="w-full p-2 border rounded dark:bg-gray-700 dark:border-gray-600 dark:text-gray-200 text-sm"
+            :placeholder="t('editor.toPlaceholder')" />
+          <datalist id="editor-known-addresses">
+            <option v-for="addr in knownAddresses" :key="addr" :value="addr" />
+          </datalist>
+          <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">{{ t('editor.toHint') }}</p>
+        </div>
       </div>
 
       <!-- Reply indicator -->
@@ -61,7 +71,22 @@
         </div>
         <textarea v-if="!previewMode" ref="bodyTextarea" v-model="body" rows="8"
           class="w-full p-2 border rounded dark:bg-gray-700 dark:border-gray-600 dark:text-gray-200 text-sm flex-1 min-h-[8rem]"
-          :placeholder="t('editor.bodyPlaceholder')" />
+          :placeholder="t('editor.bodyPlaceholder')"
+          @input="updateMention"
+          @click="updateMention"
+          @keydown="onBodyKeydown" />
+        <!-- @-mention picker: inserts the canonical address. -->
+        <div v-if="mentionItems.length > 0" class="relative">
+          <div class="absolute left-0 right-0 z-50 mt-1 max-h-56 overflow-y-auto rounded border bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800">
+            <button v-for="(item, idx) in mentionItems" :key="item.address" type="button"
+              class="block w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50 dark:hover:bg-blue-900/30"
+              :class="idx === mentionIndex ? 'bg-blue-50 dark:bg-blue-900/30' : ''"
+              @mousedown.prevent="selectMention(item)">
+              <span class="font-medium dark:text-gray-200">{{ item.name || item.address }}</span>
+              <span class="ml-2 text-xs text-gray-500">{{ item.address }}</span>
+            </button>
+          </div>
+        </div>
         <div v-else class="w-full p-2 border rounded dark:bg-gray-700 dark:border-gray-600 dark:text-gray-200 text-sm flex-1 min-h-[8rem] overflow-y-auto prose prose-sm dark:prose-invert max-w-none">
           <MarkdownBody :content="body || ''" :attachments="previewAttachments" :attachment-resolver="attachmentsOf" />
         </div>
@@ -154,6 +179,7 @@ import { ref, computed, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SenderLabel from './SenderLabel.vue'
 import { useEchoStore } from '../stores/echo'
+import { useNamesStore } from '../stores/names'
 import { useIdentityStore } from '../stores/identity'
 import { useSettingsStore } from '../stores/settings'
 import { useNotificationsStore } from '../stores/notifications'
@@ -197,6 +223,10 @@ const subject = ref('')
 const body = ref('')
 const fromName = ref('')
 const bodyTextarea = ref(null)
+const namesStore = useNamesStore()
+const mentionItems = ref([])
+const mentionIndex = ref(0)
+const mentionStart = ref(-1)
 const previewMode = ref(false)
 const sending = ref(false)
 const error = ref('')
@@ -217,6 +247,7 @@ const previewAttachments = computed(() => attachments.value.map((att, i) => ({
   preview: att.preview || '',
 })))
 const recipient = ref(props.recipient || '')
+const to = ref('')
 const replyQuoteId = ref(null)
 const replyQuoteText = ref('')
 // Message update mode: message_id of the original being replaced.
@@ -320,7 +351,7 @@ const echoAllowsAnnouncements = computed(() => {
 
 const isAnnouncement = ref(false)
 
-const hasContent = computed(() => subject.value.trim() || body.value.trim() || attachments.value.length > 0 || recipient.value.trim())
+const hasContent = computed(() => subject.value.trim() || body.value.trim() || attachments.value.length > 0 || recipient.value.trim() || to.value.trim())
 
 // Close guarded: if there's unsaved content, ask before discarding.
 function requestClose() {
@@ -412,6 +443,77 @@ function onPaste(event) {
   addFiles(files)
 }
 
+/** All addresses that the @ picker can offer, with their best-known names. */
+const mentionContacts = computed(() => {
+  const map = new Map()
+  const remember = (address, name) => {
+    const addr = String(address || '').trim()
+    if (!addr) return
+    const nm = String(name || '').trim() || map.get(addr) || ''
+    map.set(addr, nm)
+  }
+  for (const [address] of keyService.keyCache.entries()) remember(address, namesStore.currentName(address))
+  for (const address of Object.keys(namesStore.byAddress || {})) remember(address, namesStore.currentName(address))
+  for (const msg of echoStore.messages[props.echoName] || []) {
+    if (!msg.sender_address) continue
+    let name = ''
+    try { name = JSON.parse(msg.data || '{}').sender_name || '' } catch { /* ignore */ }
+    remember(msg.sender_address, name)
+  }
+  return [...map.entries()].map(([address, name]) => ({ address, name }))
+})
+
+function updateMention() {
+  const el = bodyTextarea.value
+  if (!el) { mentionItems.value = []; return }
+  const cursor = el.selectionStart ?? body.value.length
+  const before = body.value.slice(0, cursor)
+  const match = before.match(/(?:^|\s)@([^\n@]*)$/u)
+  if (!match) { mentionItems.value = []; mentionStart.value = -1; return }
+  const q = match[1].toLowerCase()
+  const items = mentionContacts.value
+    .filter(item => !q || item.address.toLowerCase().includes(q) || (item.name || '').toLowerCase().includes(q))
+    .slice(0, 20)
+  mentionItems.value = items
+  mentionIndex.value = Math.min(mentionIndex.value, Math.max(0, items.length - 1))
+  mentionStart.value = cursor - match[1].length - 1
+}
+
+function selectMention(item) {
+  if (!item || mentionStart.value < 0) return
+  const el = bodyTextarea.value
+  const start = mentionStart.value
+  const cursor = el?.selectionStart ?? body.value.length
+  const inserted = `@${item.address} `
+  body.value = body.value.slice(0, start) + inserted + body.value.slice(cursor)
+  mentionItems.value = []
+  mentionStart.value = -1
+  nextTick(() => {
+    const pos = start + inserted.length
+    if (el) {
+      el.selectionStart = el.selectionEnd = Math.min(pos, body.value.length)
+      el.focus()
+    }
+  })
+}
+
+function onBodyKeydown(event) {
+  if (mentionItems.value.length === 0) return
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    mentionIndex.value = (mentionIndex.value + 1) % mentionItems.value.length
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    mentionIndex.value = (mentionIndex.value - 1 + mentionItems.value.length) % mentionItems.value.length
+  } else if (event.key === 'Enter' || event.key === 'Tab') {
+    event.preventDefault()
+    selectMention(mentionItems.value[mentionIndex.value])
+  } else if (event.key === 'Escape') {
+    mentionItems.value = []
+    mentionStart.value = -1
+  }
+}
+
 function insertAtCursor(text) {
   const el = bodyTextarea.value
   if (!el) {
@@ -440,6 +542,9 @@ watch(() => props.visible, (v) => {
     showKeyRequest.value = false
     attachments.value = []
     recipient.value = props.recipient || ''
+    to.value = ''
+    mentionItems.value = []
+    mentionStart.value = -1
     isAnnouncement.value = false
     replyQuoteId.value = null
     replyQuoteText.value = ''
@@ -458,6 +563,7 @@ watch(() => props.visible, (v) => {
       body.value = d.body || d.message || ''
       fromName.value = d.sender_name || defaultFromName.value
       tagline.value = typeof d.tagline === 'string' ? d.tagline : ''
+      to.value = typeof d.to === 'string' ? d.to : ''
       isAnnouncement.value = orig.type === 'announcement'
       attachments.value = (Array.isArray(d.attachments) ? d.attachments : [])
         .map((att, i) => restoreAttachment(att, i))
@@ -471,6 +577,9 @@ watch(() => props.visible, (v) => {
       // Тема ответа: «Re: …», но не удваиваем уже существующий префикс «Re:».
       const subj = String(d.subject || '').trim()
       subject.value = subj ? (subj.toUpperCase().startsWith('RE:') ? subj : `Re: ${subj}`) : ''
+      // Replying to the sender: put the current sender address into To.
+      // The alias map (merge) resolves it to the current address when needed.
+      to.value = q.sender_address || ''
       const name = d.sender_name || q.sender_address || q._senderName || ''
       // Attachment refs in the quote must point at the quoted message (#268).
       replyQuoteText.value = formatFidoQuote(name, scopeAttachmentRefs(d.body || d.message || '', q.message_id))
@@ -492,6 +601,7 @@ watch(() => props.visible, (v) => {
 }, { immediate: true })
 
 /** Отменить ответ: убрать цитату из начала тела и reply_to. */function clearReply() {
+  to.value = ''
   if (replyQuoteText.value) {
     body.value = body.value.replace(replyQuoteText.value + '\n\n', '')
   }
@@ -539,6 +649,9 @@ async function submit() {
     }
     if (attachmentData.length > 0) {
       messageData.attachments = attachmentData
+    }
+    if (!props.netmail && !props.blog && to.value.trim()) {
+      messageData.to = to.value.trim()
     }
     if (updateMessageId.value) {
       // Message update: the full new text replaces the original on the node

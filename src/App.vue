@@ -133,13 +133,23 @@ async function setupTestAPI() {
   window.__identity = useIdentityStore()
 }
 
-onBeforeUnmount(() => navResizeObserver?.disconnect())
+onBeforeUnmount(() => {
+  navResizeObserver?.disconnect()
+  window.removeEventListener('fm-open-message', onOpenMessageNotification)
+})
 
 function measureNav() {
   if (navEl.value) navHeight.value = navEl.value.offsetHeight
 }
 
+function onOpenMessageNotification(event) {
+  const echoName = event?.detail?.echoName
+  if (!echoName) return
+  router.push({ name: 'Echoes', query: { echo: echoName } })
+}
+
 onMounted(async () => {
+  window.addEventListener('fm-open-message', onOpenMessageNotification)
   measureNav()
   // Copy chips in raw sources (#316) are plain HTML (v-html), so their clicks
   // are handled globally by delegation.
